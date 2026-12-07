@@ -6,3 +6,9 @@ pub mod can2modbus {
         include!(concat!(env!("OUT_DIR"), "/can2modbus.v1.rs"));
     }
 }
+
+pub mod modbustcp2tcp {
+    pub mod v1 {
+        include!(concat!(env!("OUT_DIR"), "/modbustcp2tcp.v1.rs"));
+    }
+}

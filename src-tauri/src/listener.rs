@@ -238,7 +238,7 @@ mod tests {
             service_name: "can2modbus".into(),
             serial_number: 5,
             sequence_number: 1,
-            dbc: "SimpBMS.dbc".into(),
+            dbc_filename: "SimpBMS.dbc".into(),
             ..Default::default()
         };
         let tx = UdpSocket::bind("[::1]:0").unwrap();

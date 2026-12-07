@@ -14,8 +14,8 @@
 //! 3. Fill in the `match` arms in [`Heartbeat`]'s methods (the compiler will
 //!    point at every one).
 //! 4. Add a [`HeartbeatEndpoint`] to [`ENDPOINTS`] with its multicast group,
-//!    port and decoder. If it shares an endpoint with another type, the
-//!    decoder needs a way to tell them apart (a wrapper message or type field).
+//!    port and decoder. If it uses the shared EEDC endpoint, add it to
+//!    [`decode_eedc`] instead, matched by `service_name`.
 //! 5. Mirror the message in `src/api.ts` (`Heartbeat` union) and add a case
 //!    to `detailsOf` in `src/main.ts`.
 
@@ -37,6 +37,12 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 /// Heartbeat sent by can2modbus (`proto/can2modbus.proto`).
 pub type Can2ModbusHeartbeat = proto::can2modbus::v1::Heartbeat;
 
+/// Heartbeat sent by ModbusTCP2TCP (`proto/modbustcp2tcp.proto`).
+pub type ModbusTcp2TcpHeartbeat = proto::modbustcp2tcp::v1::Heartbeat;
+
+/// `service_name` ModbusTCP2TCP sends by default (compared case-insensitively).
+pub const MODBUSTCP2TCP_SERVICE_NAME: &str = "ModbusTCP2TCP";
+
 /// A decoded heartbeat. Serialized with a `kind` tag so the frontend can tell
 /// the types apart, e.g. `{ "kind": "can2modbus", "serviceName": ..., ... }`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -44,6 +50,8 @@ pub type Can2ModbusHeartbeat = proto::can2modbus::v1::Heartbeat;
 pub enum Heartbeat {
     #[serde(rename = "can2modbus")]
     Can2Modbus(Can2ModbusHeartbeat),
+    #[serde(rename = "modbustcp2tcp")]
+    ModbusTcp2Tcp(ModbusTcp2TcpHeartbeat),
     // New service types go here, e.g.:
     // #[serde(rename = "foo")]
     // Foo(proto::foo::v1::Heartbeat),
@@ -54,6 +62,7 @@ impl Heartbeat {
     pub fn kind(&self) -> &'static str {
         match self {
             Heartbeat::Can2Modbus(_) => "can2modbus",
+            Heartbeat::ModbusTcp2Tcp(_) => "modbustcp2tcp",
         }
     }
 
@@ -61,6 +70,7 @@ impl Heartbeat {
     pub fn service_name(&self) -> &str {
         match self {
             Heartbeat::Can2Modbus(h) => &h.service_name,
+            Heartbeat::ModbusTcp2Tcp(h) => &h.service_name,
         }
     }
 
@@ -70,6 +80,7 @@ impl Heartbeat {
     pub fn instance_id(&self) -> String {
         match self {
             Heartbeat::Can2Modbus(h) => h.serial_number.to_string(),
+            Heartbeat::ModbusTcp2Tcp(h) => h.serial_number.to_string(),
         }
     }
 
@@ -77,6 +88,7 @@ impl Heartbeat {
     pub fn sequence_number(&self) -> Option<u32> {
         match self {
             Heartbeat::Can2Modbus(h) => Some(h.sequence_number),
+            Heartbeat::ModbusTcp2Tcp(h) => Some(h.sequence_number),
         }
     }
 }
@@ -98,12 +110,30 @@ pub struct HeartbeatEndpoint {
 
 /// Every endpoint the listener joins. One socket/thread each.
 pub const ENDPOINTS: &[HeartbeatEndpoint] = &[HeartbeatEndpoint {
-    name: "can2modbus",
+    name: "eedc",
     // ff02::eedc:1
     group: Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0xeedc, 1),
     port: 61148,
-    decode: |buf| Can2ModbusHeartbeat::decode(buf).map(Heartbeat::Can2Modbus),
+    decode: decode_eedc,
 }];
+
+/// Decoder for `[ff02::eedc:1]:61148`, which several EEDC services share.
+///
+/// Their heartbeats have no type field, but all of them put `service_name` in
+/// field 1. So the packet is decoded as can2modbus first (protobuf skips
+/// fields it doesn't know), and decoded again with the matching message if
+/// `service_name` names another service type. Anything else is can2modbus,
+/// whose `service_name` is configurable.
+fn decode_eedc(buf: &[u8]) -> Result<Heartbeat, prost::DecodeError> {
+    let c2m = Can2ModbusHeartbeat::decode(buf)?;
+    if c2m
+        .service_name
+        .eq_ignore_ascii_case(MODBUSTCP2TCP_SERVICE_NAME)
+    {
+        return ModbusTcp2TcpHeartbeat::decode(buf).map(Heartbeat::ModbusTcp2Tcp);
+    }
+    Ok(Heartbeat::Can2Modbus(c2m))
+}
 
 // ---------------------------------------------------------------------------
 // Tracked services
@@ -237,8 +267,18 @@ mod tests {
             modbus_addr: "0.0.0.0:502".into(),
             can_interface: "can0".into(),
             modbus_bind: "0.0.0.0:502".into(),
-            dbc: "SimpBMS.dbc".into(),
+            dbc_filename: "SimpBMS.dbc".into(),
         })
+    }
+
+    fn mt2t(serial: u32, seq: u32) -> ModbusTcp2TcpHeartbeat {
+        ModbusTcp2TcpHeartbeat {
+            service_name: MODBUSTCP2TCP_SERVICE_NAME.into(),
+            serial_number: serial,
+            sequence_number: seq,
+            modbus_in_addr: "0.0.0.0:1502".into(),
+            modbus_out_addr: "0.0.0.0:1503".into(),
+        }
     }
 
     fn addr(s: &str) -> SocketAddr {
@@ -274,10 +314,41 @@ mod tests {
 
     #[test]
     fn decodes_can2modbus_packet() {
-        let Heartbeat::Can2Modbus(original) = c2m(42, 9);
+        let Heartbeat::Can2Modbus(original) = c2m(42, 9) else {
+            unreachable!()
+        };
         let bytes = original.encode_to_vec();
         assert_eq!((ENDPOINTS[0].decode)(&bytes).unwrap(), c2m(42, 9));
         assert!((ENDPOINTS[0].decode)(&[0xff, 0xff]).is_err());
+    }
+
+    #[test]
+    fn decodes_modbustcp2tcp_packet_on_shared_endpoint() {
+        let bytes = mt2t(7, 3).encode_to_vec();
+        let decoded = (ENDPOINTS[0].decode)(&bytes).unwrap();
+        assert_eq!(decoded, Heartbeat::ModbusTcp2Tcp(mt2t(7, 3)));
+        assert_eq!(decoded.kind(), "modbustcp2tcp");
+        assert_eq!(decoded.instance_id(), "7");
+
+        // Matched case-insensitively.
+        let lower = ModbusTcp2TcpHeartbeat {
+            service_name: "modbustcp2tcp".into(),
+            ..mt2t(7, 3)
+        };
+        assert_eq!(
+            (ENDPOINTS[0].decode)(&lower.encode_to_vec())
+                .unwrap()
+                .kind(),
+            "modbustcp2tcp"
+        );
+    }
+
+    #[test]
+    fn same_host_and_serial_are_separate_services_per_kind() {
+        let mut reg = ServiceRegistry::default();
+        reg.record(addr("[fe80::1]:1"), c2m(1, 0), 0);
+        reg.record(addr("[fe80::1]:2"), Heartbeat::ModbusTcp2Tcp(mt2t(1, 0)), 0);
+        assert_eq!(reg.list().len(), 2);
     }
 
     #[test]

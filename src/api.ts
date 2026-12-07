@@ -16,14 +16,29 @@ export interface Can2ModbusHeartbeat {
   modbusAddr: string;
   canInterface: string;
   modbusBind: string;
-  dbc: string;
+  dbcFilename: string;
+}
+
+/**
+ * modbustcp2tcp.v1.Heartbeat from proto/modbustcp2tcp.proto, as serialized by
+ * the backend (camelCase, plus the `kind` tag).
+ */
+export interface ModbusTcp2TcpHeartbeat {
+  kind: "modbustcp2tcp";
+  serviceName: string;
+  serialNumber: number;
+  sequenceNumber: number;
+  /** Empty while the service is not running. */
+  modbusInAddr: string;
+  /** Empty while the service is not running. */
+  modbusOutAddr: string;
 }
 
 /**
  * Mirrors the `Heartbeat` enum in src-tauri/src/service.rs.
  * Add new heartbeat types to this union.
  */
-export type Heartbeat = Can2ModbusHeartbeat;
+export type Heartbeat = Can2ModbusHeartbeat | ModbusTcp2TcpHeartbeat;
 
 /** Mirrors `Service` in src-tauri/src/service.rs. */
 export interface Service {
@@ -90,7 +105,7 @@ const mockApi: Api = {
           modbusAddr: "0.0.0.0:502",
           canInterface: "can0",
           modbusBind: "0.0.0.0:502",
-          dbc: "SimpBMS.dbc",
+          dbcFilename: "SimpBMS.dbc",
         },
       },
       {
@@ -110,7 +125,25 @@ const mockApi: Api = {
           modbusAddr: "",
           canInterface: "sim",
           modbusBind: "0.0.0.0:1502",
-          dbc: "DTI_HV500.dbc",
+          dbcFilename: "DTI_HV500.dbc",
+        },
+      },
+      {
+        id: "modbustcp2tcp/fe80::a00:27ff:fe4e:66c3/ModbusTCP2TCP/0",
+        serviceName: "ModbusTCP2TCP",
+        instanceId: "0",
+        sourceAddr: "[fe80::a00:27ff:fe4e:66c3%2]:37853",
+        firstSeenMs: mockStart,
+        lastSeenMs: now - 700,
+        heartbeatCount: ticks + 1,
+        missedCount: 0,
+        heartbeat: {
+          kind: "modbustcp2tcp",
+          serviceName: "ModbusTCP2TCP",
+          serialNumber: 0,
+          sequenceNumber: 12 + ticks,
+          modbusInAddr: "0.0.0.0:1502",
+          modbusOutAddr: "0.0.0.0:1503",
         },
       },
     ];
@@ -119,12 +152,12 @@ const mockApi: Api = {
     const ticks = Math.floor((Date.now() - mockStart) / 1000);
     return [
       {
-        name: "can2modbus",
+        name: "eedc",
         endpoint: "[ff02::eedc:1]:61148",
         listening: true,
         error: null,
         interfaces: ["eth0 (#2)"],
-        packets: 2 * (ticks + 1),
+        packets: 3 * (ticks + 1),
         decodeErrors: 0,
       },
     ];

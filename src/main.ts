@@ -43,7 +43,8 @@ function hostOf(addr: string): string {
 }
 
 /**
- * Where a Modbus client should connect, per can2modbus.proto: an unspecified
+ * Where a Modbus client should connect, per can2modbus.proto and
+ * modbustcp2tcp.proto: an unspecified
  * listen IP (0.0.0.0 / ::) means "use the heartbeat's source IP".
  */
 function modbusEndpoint(modbusAddr: string, sourceAddr: string): string {
@@ -62,10 +63,17 @@ function detailsOf(hb: Heartbeat, s: Service): string {
       return [
         `modbus ${modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "stopped"}`,
         `can ${hb.canInterface}`,
-        hb.dbc,
+        hb.dbcFilename,
       ]
         .filter(Boolean)
         .join(" · ");
+    case "modbustcp2tcp":
+      return hb.modbusInAddr || hb.modbusOutAddr
+        ? [
+            `modbus in ${modbusEndpoint(hb.modbusInAddr, s.sourceAddr) || "—"}`,
+            `out ${modbusEndpoint(hb.modbusOutAddr, s.sourceAddr) || "—"}`,
+          ].join(" · ")
+        : "stopped";
   }
 }
 
@@ -74,6 +82,11 @@ function derivedOf(hb: Heartbeat, s: Service): [string, string][] {
   switch (hb.kind) {
     case "can2modbus":
       return [["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not running"]];
+    case "modbustcp2tcp":
+      return [
+        ["Modbus in endpoint", modbusEndpoint(hb.modbusInAddr, s.sourceAddr) || "not running"],
+        ["Modbus out endpoint", modbusEndpoint(hb.modbusOutAddr, s.sourceAddr) || "not running"],
+      ];
   }
 }
 
