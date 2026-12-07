@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>eedcDetect</title>
+  </head>
+  <body>
+    <header class="bar">
+      <strong>eedcDetect</strong>
+      <span id="runtime" class="pill"></span>
+      <code id="url" class="url" title="Current URL"></code>
+    </header>
+    <main>
+      <div class="toolbar">
+        <h1>EEDC services</h1>
+        <span id="count" class="muted"></span>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+      <div id="listeners" class="listeners"></div>
+      <table>
+        <thead>
+          <tr>
+            <th aria-label="Expand"></th>
+            <th>Type</th>
+            <th>Service</th>
+            <th>Instance</th>
+            <th>Source</th>
+            <th>Details</th>
+            <th>Heartbeats</th>
+            <th>Last seen</th>
+          </tr>
+        </thead>
+        <tbody id="services"></tbody>
+      </table>
+      <p id="empty" class="muted" hidden>
+        No services detected yet. Waiting for heartbeats&hellip;
+      </p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
