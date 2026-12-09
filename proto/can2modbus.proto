@@ -17,10 +17,12 @@ message Heartbeat {
   uint32 serial_number = 2;
   // Incremented by one for every packet sent (wraps at 2^32).
   uint32 sequence_number = 3;
-  // Address the Modbus TCP server listens on, e.g. "0.0.0.0:1502" or
-  // "[::]:502"; empty while it isn't running. An unspecified IP (0.0.0.0, ::)
-  // means every network interface: connect to the heartbeat's source IP on
-  // this port.
+  // Address Modbus TCP clients connect to, e.g. "192.168.1.20:502"; empty
+  // while the Modbus TCP server isn't running. With the server on every
+  // interface (modbus_bind "0.0.0.0:502"), each heartbeat is sent on each
+  // network interface separately and carries that interface's own IP
+  // address, so it follows DHCP changes. It is "0.0.0.0:PORT" only if the
+  // interface has no usable address; then use the heartbeat's source IP.
   string modbus_addr = 4;
   // CAN interface the bridge uses, e.g. "can0", "slcan:/dev/ttyACM0" or
   // "bms-sim" (a simulator).

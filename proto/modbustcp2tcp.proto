@@ -3,6 +3,13 @@
 // Every running ModbusTCP2TCP instance sends one Heartbeat per second as a UDP
 // datagram to the IPv6 link-local multicast group [ff02::eedc:1]:61148.
 //
+// ModbusTCP2TCP is a Modbus TCP / Modbus RTU gateway with two sides:
+//   - a Modbus TCP server, which external Modbus clients connect to;
+//   - a Modbus RTU master on an RS-485 port, which polls one RTU slave.
+// Input registers and discrete inputs are copied from the RTU slave to the
+// clients; holding registers and coils written by the clients are copied to
+// the RTU slave.
+//
 // This file is the single source of truth. Code is generated from it:
 //   - Rust:       crates/core/build.rs (prost), on every cargo build
 //   - TypeScript: buf.gen.yaml (protobuf-es) -> src/gen/, on every npm dev/build
@@ -17,14 +24,18 @@ message Heartbeat {
   uint32 serial_number = 2;
   // Incremented by one for every packet sent (wraps at 2^32).
   uint32 sequence_number = 3;
-  // Address the Modbus TCP server listens on, e.g. "0.0.0.0:1502" or
-  // "[::]:502"; empty while it isn't running. An unspecified IP (0.0.0.0, ::)
-  // means every network interface: connect to the heartbeat's source IP on
-  // this port.
-  string modbus_in_addr = 4;
-  // Address the Modbus TCP server listens on, e.g. "0.0.0.0:1502" or
-  // "[::]:502"; empty while it isn't running. An unspecified IP (0.0.0.0, ::)
-  // means every network interface: connect to the heartbeat's source IP on
-  // this port.
-  string modbus_out_addr = 5;
+  // RS-485 port of the Modbus RTU master, as configured, e.g. "/dev/ttyS1",
+  // "/dev/ttyUSB0" or "COM4".
+  string rs485_port = 4;
+  // Address Modbus TCP clients connect to, e.g. "192.168.1.20:502"; empty
+  // while the Modbus TCP server isn't running. With the server on every
+  // interface (modbus_bind "0.0.0.0:502"), each heartbeat is sent on each
+  // network interface separately and carries that interface's own IP
+  // address, so it follows DHCP changes. It is "0.0.0.0:PORT" only if the
+  // interface has no usable address; then use the heartbeat's source IP.
+  string modbus_addr = 5;
+  // Address the Modbus TCP server is configured to listen on, e.g.
+  // "0.0.0.0:502" (every network interface); set even while the server isn't
+  // running (see modbus_addr).
+  string modbus_bind = 6;
 }

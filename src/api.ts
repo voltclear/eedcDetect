@@ -28,10 +28,15 @@ export interface ModbusTcp2TcpHeartbeat {
   serviceName: string;
   serialNumber: number;
   sequenceNumber: number;
-  /** Empty while the service is not running. */
-  modbusInAddr: string;
-  /** Empty while the service is not running. */
-  modbusOutAddr: string;
+  /** RS-485 port of its Modbus RTU master, e.g. "/dev/ttyS1" or "COM4". */
+  rs485Port: string;
+  /**
+   * Address its Modbus TCP server listens on, for clients; empty while it
+   * isn't listening.
+   */
+  modbusAddr: string;
+  /** Address its Modbus TCP server is configured to listen on, e.g. "eth0:502". */
+  modbusBind: string;
 }
 
 /**
@@ -142,8 +147,9 @@ const mockApi: Api = {
           serviceName: "ModbusTCP2TCP",
           serialNumber: 0,
           sequenceNumber: 12 + ticks,
-          modbusInAddr: "0.0.0.0:1502",
-          modbusOutAddr: "0.0.0.0:1503",
+          rs485Port: "/dev/ttyUSB0",
+          modbusAddr: "0.0.0.0:502",
+          modbusBind: "0.0.0.0:502",
         },
       },
     ];

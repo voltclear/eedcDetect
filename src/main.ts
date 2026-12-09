@@ -44,8 +44,11 @@ function hostOf(addr: string): string {
 
 /**
  * Where a Modbus client should connect, per can2modbus.proto and
- * modbustcp2tcp.proto: an unspecified
- * listen IP (0.0.0.0 / ::) means "use the heartbeat's source IP".
+ * modbustcp2tcp.proto: `modbus_addr` itself, which each service fills with
+ * the address of the interface the heartbeat was sent on (e.g. its DHCP
+ * address). Only if it is still unspecified (0.0.0.0 / ::, an interface
+ * without a usable address, or an older service) use the heartbeat's
+ * source IP with its port.
  */
 function modbusEndpoint(modbusAddr: string, sourceAddr: string): string {
   if (!modbusAddr) return "";
@@ -68,12 +71,10 @@ function detailsOf(hb: Heartbeat, s: Service): string {
         .filter(Boolean)
         .join(" · ");
     case "modbustcp2tcp":
-      return hb.modbusInAddr || hb.modbusOutAddr
-        ? [
-            `modbus in ${modbusEndpoint(hb.modbusInAddr, s.sourceAddr) || "—"}`,
-            `out ${modbusEndpoint(hb.modbusOutAddr, s.sourceAddr) || "—"}`,
-          ].join(" · ")
-        : "stopped";
+      return [
+        `modbus ${modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not listening"}`,
+        `rs485 ${hb.rs485Port || "—"}`,
+      ].join(" · ");
   }
 }
 
@@ -84,8 +85,8 @@ function derivedOf(hb: Heartbeat, s: Service): [string, string][] {
       return [["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not running"]];
     case "modbustcp2tcp":
       return [
-        ["Modbus in endpoint", modbusEndpoint(hb.modbusInAddr, s.sourceAddr) || "not running"],
-        ["Modbus out endpoint", modbusEndpoint(hb.modbusOutAddr, s.sourceAddr) || "not running"],
+        ["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not listening"],
+        ["RS-485 port", hb.rs485Port || "—"],
       ];
   }
 }

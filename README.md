@@ -17,11 +17,11 @@ Every running EEDC service sends a heartbeat once per second:
 Every service type sends its own `Heartbeat` message, but all of them start with `service_name` (field 1), `serial_number` (2) and `sequence_number` (3). The other fields depend on the type:
 
 - can2modbus: `modbus_addr` (empty while the Modbus server is stopped), `can_interface`, `modbus_bind`, `dbc_filename`.
-- ModbusTCP2TCP: `modbus_in_addr`, `modbus_out_addr` (both empty while it is stopped).
+- ModbusTCP2TCP (a Modbus TCP / RTU gateway): `rs485_port`, the RS-485 port of its Modbus RTU master (e.g. `/dev/ttyS1` or `COM4`), `modbus_addr` (empty while its Modbus TCP server is stopped) and `modbus_bind`, like can2modbus.
 
 The types share one group and port and have no type field. eedcDetect tells them apart by `service_name`: `ModbusTCP2TCP` (any case) is decoded as ModbusTCP2TCP, and anything else as can2modbus.
 
-To find a service, read the heartbeat's source IP and the port in its Modbus address field (`modbus_addr`, or `modbus_in_addr` / `modbus_out_addr`). If `modbus_addr` is `0.0.0.0` / `::`, the service listens on all interfaces.
+To find a service, connect to its `modbus_addr` (both types). Each service sends a copy of its heartbeat on every network interface, and each copy's `modbus_addr` is that interface's own address, e.g. `192.168.1.20:502` from a DHCP-assigned eth0, even though the server listens on `0.0.0.0:502` (`modbus_bind`). If `modbus_addr` is still `0.0.0.0` / `::` (an interface without a usable address, or an older version of the service), use the heartbeat's source IP with that port.
 
 ## Heartbeat types
 
@@ -40,7 +40,7 @@ To add a new heartbeat type:
 
 ## Known EEDC services
 
-- **ModbusTCP2TCP**: <https://github.com/voltclear/ModbusTCP2TCP>. Modbus TCP map conversion. Its heartbeat schema is copied here as `proto/modbustcp2tcp.proto`. To test, run `modbus-tcp2tcp run` (or its desktop app) on the same network segment.
+- **ModbusTCP2TCP**: <https://github.com/voltclear/ModbusTCP2TCP>. A Modbus TCP to Modbus RTU (RS-485) gateway. Its heartbeat schema is copied here as `proto/modbustcp2tcp.proto`. To test, run `modbus-tcp2tcp run` (or its desktop app) on the same network segment.
 - **can2modbus**: <https://github.com/voltclear/can2modbus>. A CAN-to-Modbus TCP bridge (SocketCAN/SLCAN, DBC-based register map, default Modbus port 502). Its heartbeat schema is copied here as `proto/can2modbus.proto`. To test eedcDetect, run `can2modbus --can-interface sim` (no CAN hardware needed) on a machine on the same network segment.
 
 ## Layout

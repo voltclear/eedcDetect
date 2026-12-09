@@ -276,8 +276,9 @@ mod tests {
             service_name: MODBUSTCP2TCP_SERVICE_NAME.into(),
             serial_number: serial,
             sequence_number: seq,
-            modbus_in_addr: "0.0.0.0:1502".into(),
-            modbus_out_addr: "0.0.0.0:1503".into(),
+            rs485_port: "/dev/ttyUSB0".into(),
+            modbus_addr: "0.0.0.0:502".into(),
+            modbus_bind: "0.0.0.0:502".into(),
         }
     }
 
