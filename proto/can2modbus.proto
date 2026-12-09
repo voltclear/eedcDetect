@@ -1,7 +1,8 @@
 // CAN2Modbus heartbeat.
 //
 // Every running CAN2Modbus instance sends one Heartbeat per second as a UDP
-// datagram to the IPv6 link-local multicast group [ff02::eedc:1]:61148.
+// datagram to the IPv4 multicast group 239.255.238.220:61148 (TTL 1), one
+// copy out of each network interface, from that interface's own address.
 //
 // This file is the single source of truth. Code is generated from it:
 //   - Rust:       crates/core/build.rs (prost), on every cargo build

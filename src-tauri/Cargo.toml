@@ -22,8 +22,7 @@ protox = "0.9"
 serde = { version = "1", features = ["derive"] }
 prost = "0.14"
 socket2 = { version = "0.6", features = ["all"] }
-# `link-local`: report interfaces that only have fe80:: IPv6 addresses.
-if-addrs = { version = "0.14", features = ["link-local"] }
+if-addrs = "0.14"
 tauri = { version = "2", features = [] }
 
 [dev-dependencies]

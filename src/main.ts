@@ -36,7 +36,7 @@ function ago(ms: number): string {
   return s < 60 ? `${s}s ago` : `${Math.round(s / 60)}m ago`;
 }
 
-/** "fe80::1%2" from "[fe80::1%2]:5000" or "10.0.0.1" from "10.0.0.1:5000". */
+/** Host part of "host:port": "10.0.0.1" from "10.0.0.1:502", "::" from "[::]:502". */
 function hostOf(addr: string): string {
   const v6 = addr.match(/^\[(.+)\]:\d+$/);
   return v6 ? v6[1] : addr.replace(/:\d+$/, "");
@@ -44,7 +44,7 @@ function hostOf(addr: string): string {
 
 /**
  * Where a Modbus client should connect, per can2modbus.proto and
- * modbustcp2tcp.proto: `modbus_addr` itself, which each service fills with
+ * modbusrtu2tcp.proto: `modbus_addr` itself, which each service fills with
  * the address of the interface the heartbeat was sent on (e.g. its DHCP
  * address). Only if it is still unspecified (0.0.0.0 / ::, an interface
  * without a usable address, or an older service) use the heartbeat's
@@ -70,7 +70,7 @@ function detailsOf(hb: Heartbeat, s: Service): string {
       ]
         .filter(Boolean)
         .join(" · ");
-    case "modbustcp2tcp":
+    case "modbusrtu2tcp":
       return [
         `modbus ${modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not listening"}`,
         `rs485 ${hb.rs485Port || "—"}`,
@@ -83,7 +83,7 @@ function derivedOf(hb: Heartbeat, s: Service): [string, string][] {
   switch (hb.kind) {
     case "can2modbus":
       return [["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not running"]];
-    case "modbustcp2tcp":
+    case "modbusrtu2tcp":
       return [
         ["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not listening"],
         ["RS-485 port", hb.rs485Port || "—"],

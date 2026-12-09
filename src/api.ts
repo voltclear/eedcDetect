@@ -20,11 +20,11 @@ export interface Can2ModbusHeartbeat {
 }
 
 /**
- * modbustcp2tcp.v1.Heartbeat from proto/modbustcp2tcp.proto, as serialized by
+ * modbusrtu2tcp.v1.Heartbeat from proto/modbusrtu2tcp.proto, as serialized by
  * the backend (camelCase, plus the `kind` tag).
  */
-export interface ModbusTcp2TcpHeartbeat {
-  kind: "modbustcp2tcp";
+export interface ModbusRtu2TcpHeartbeat {
+  kind: "modbusrtu2tcp";
   serviceName: string;
   serialNumber: number;
   sequenceNumber: number;
@@ -43,7 +43,7 @@ export interface ModbusTcp2TcpHeartbeat {
  * Mirrors the `Heartbeat` enum in src-tauri/src/service.rs.
  * Add new heartbeat types to this union.
  */
-export type Heartbeat = Can2ModbusHeartbeat | ModbusTcp2TcpHeartbeat;
+export type Heartbeat = Can2ModbusHeartbeat | ModbusRtu2TcpHeartbeat;
 
 /** Mirrors `Service` in src-tauri/src/service.rs. */
 export interface Service {
@@ -94,10 +94,10 @@ const mockApi: Api = {
     const ticks = Math.floor((now - mockStart) / 1000);
     return [
       {
-        id: "can2modbus/fe80::a00:27ff:fe4e:66a1/can2modbus/1001",
+        id: "can2modbus/192.168.1.21/can2modbus/1001",
         serviceName: "can2modbus",
         instanceId: "1001",
-        sourceAddr: "[fe80::a00:27ff:fe4e:66a1%2]:50211",
+        sourceAddr: "192.168.1.21:50211",
         firstSeenMs: mockStart,
         lastSeenMs: now - 400,
         heartbeatCount: ticks + 1,
@@ -107,17 +107,17 @@ const mockApi: Api = {
           serviceName: "can2modbus",
           serialNumber: 1001,
           sequenceNumber: 4211 + ticks,
-          modbusAddr: "0.0.0.0:502",
+          modbusAddr: "192.168.1.21:502",
           canInterface: "can0",
           modbusBind: "0.0.0.0:502",
           dbcFilename: "SimpBMS.dbc",
         },
       },
       {
-        id: "can2modbus/fe80::a00:27ff:fe4e:66b2/inverter-sim/1002",
+        id: "can2modbus/192.168.1.22/inverter-sim/1002",
         serviceName: "inverter-sim",
         instanceId: "1002",
-        sourceAddr: "[fe80::a00:27ff:fe4e:66b2%2]:41877",
+        sourceAddr: "192.168.1.22:41877",
         firstSeenMs: mockStart,
         lastSeenMs: now - 2600,
         heartbeatCount: ticks + 1,
@@ -134,21 +134,21 @@ const mockApi: Api = {
         },
       },
       {
-        id: "modbustcp2tcp/fe80::a00:27ff:fe4e:66c3/ModbusTCP2TCP/0",
-        serviceName: "ModbusTCP2TCP",
+        id: "modbusrtu2tcp/192.168.1.20/ModbusRTU2TCP/0",
+        serviceName: "ModbusRTU2TCP",
         instanceId: "0",
-        sourceAddr: "[fe80::a00:27ff:fe4e:66c3%2]:37853",
+        sourceAddr: "192.168.1.20:37853",
         firstSeenMs: mockStart,
         lastSeenMs: now - 700,
         heartbeatCount: ticks + 1,
         missedCount: 0,
         heartbeat: {
-          kind: "modbustcp2tcp",
-          serviceName: "ModbusTCP2TCP",
+          kind: "modbusrtu2tcp",
+          serviceName: "ModbusRTU2TCP",
           serialNumber: 0,
           sequenceNumber: 12 + ticks,
           rs485Port: "/dev/ttyUSB0",
-          modbusAddr: "0.0.0.0:502",
+          modbusAddr: "192.168.1.20:502",
           modbusBind: "0.0.0.0:502",
         },
       },
@@ -159,10 +159,10 @@ const mockApi: Api = {
     return [
       {
         name: "eedc",
-        endpoint: "[ff02::eedc:1]:61148",
+        endpoint: "239.255.238.220:61148",
         listening: true,
         error: null,
-        interfaces: ["eth0 (#2)"],
+        interfaces: ["eth0 (#2, 192.168.1.5)"],
         packets: 3 * (ticks + 1),
         decodeErrors: 0,
       },

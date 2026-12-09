@@ -7,8 +7,8 @@ pub mod can2modbus {
     }
 }
 
-pub mod modbustcp2tcp {
+pub mod modbusrtu2tcp {
     pub mod v1 {
-        include!(concat!(env!("OUT_DIR"), "/modbustcp2tcp.v1.rs"));
+        include!(concat!(env!("OUT_DIR"), "/modbusrtu2tcp.v1.rs"));
     }
 }

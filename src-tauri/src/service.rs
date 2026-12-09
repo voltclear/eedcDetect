@@ -20,7 +20,7 @@
 //!    to `detailsOf` in `src/main.ts`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use prost::Message;
 use serde::Serialize;
@@ -37,11 +37,11 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 /// Heartbeat sent by can2modbus (`proto/can2modbus.proto`).
 pub type Can2ModbusHeartbeat = proto::can2modbus::v1::Heartbeat;
 
-/// Heartbeat sent by ModbusTCP2TCP (`proto/modbustcp2tcp.proto`).
-pub type ModbusTcp2TcpHeartbeat = proto::modbustcp2tcp::v1::Heartbeat;
+/// Heartbeat sent by ModbusRTU2TCP (`proto/modbusrtu2tcp.proto`).
+pub type ModbusRtu2TcpHeartbeat = proto::modbusrtu2tcp::v1::Heartbeat;
 
-/// `service_name` ModbusTCP2TCP sends by default (compared case-insensitively).
-pub const MODBUSTCP2TCP_SERVICE_NAME: &str = "ModbusTCP2TCP";
+/// `service_name` ModbusRTU2TCP sends by default (compared case-insensitively).
+pub const MODBUSRTU2TCP_SERVICE_NAME: &str = "ModbusRTU2TCP";
 
 /// A decoded heartbeat. Serialized with a `kind` tag so the frontend can tell
 /// the types apart, e.g. `{ "kind": "can2modbus", "serviceName": ..., ... }`.
@@ -50,8 +50,8 @@ pub const MODBUSTCP2TCP_SERVICE_NAME: &str = "ModbusTCP2TCP";
 pub enum Heartbeat {
     #[serde(rename = "can2modbus")]
     Can2Modbus(Can2ModbusHeartbeat),
-    #[serde(rename = "modbustcp2tcp")]
-    ModbusTcp2Tcp(ModbusTcp2TcpHeartbeat),
+    #[serde(rename = "modbusrtu2tcp")]
+    ModbusRtu2Tcp(ModbusRtu2TcpHeartbeat),
     // New service types go here, e.g.:
     // #[serde(rename = "foo")]
     // Foo(proto::foo::v1::Heartbeat),
@@ -62,7 +62,7 @@ impl Heartbeat {
     pub fn kind(&self) -> &'static str {
         match self {
             Heartbeat::Can2Modbus(_) => "can2modbus",
-            Heartbeat::ModbusTcp2Tcp(_) => "modbustcp2tcp",
+            Heartbeat::ModbusRtu2Tcp(_) => "modbusrtu2tcp",
         }
     }
 
@@ -70,7 +70,7 @@ impl Heartbeat {
     pub fn service_name(&self) -> &str {
         match self {
             Heartbeat::Can2Modbus(h) => &h.service_name,
-            Heartbeat::ModbusTcp2Tcp(h) => &h.service_name,
+            Heartbeat::ModbusRtu2Tcp(h) => &h.service_name,
         }
     }
 
@@ -80,7 +80,7 @@ impl Heartbeat {
     pub fn instance_id(&self) -> String {
         match self {
             Heartbeat::Can2Modbus(h) => h.serial_number.to_string(),
-            Heartbeat::ModbusTcp2Tcp(h) => h.serial_number.to_string(),
+            Heartbeat::ModbusRtu2Tcp(h) => h.serial_number.to_string(),
         }
     }
 
@@ -88,7 +88,7 @@ impl Heartbeat {
     pub fn sequence_number(&self) -> Option<u32> {
         match self {
             Heartbeat::Can2Modbus(h) => Some(h.sequence_number),
-            Heartbeat::ModbusTcp2Tcp(h) => Some(h.sequence_number),
+            Heartbeat::ModbusRtu2Tcp(h) => Some(h.sequence_number),
         }
     }
 }
@@ -102,8 +102,8 @@ impl Heartbeat {
 pub struct HeartbeatEndpoint {
     /// Label shown in the UI and logs.
     pub name: &'static str,
-    /// IPv6 multicast group (link-local `ff02::/16`).
-    pub group: Ipv6Addr,
+    /// IPv4 multicast group.
+    pub group: Ipv4Addr,
     pub port: u16,
     pub decode: fn(&[u8]) -> Result<Heartbeat, prost::DecodeError>,
 }
@@ -111,13 +111,13 @@ pub struct HeartbeatEndpoint {
 /// Every endpoint the listener joins. One socket/thread each.
 pub const ENDPOINTS: &[HeartbeatEndpoint] = &[HeartbeatEndpoint {
     name: "eedc",
-    // ff02::eedc:1
-    group: Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0xeedc, 1),
+    // 239.255.238.220 (238.220 = 0xEE.0xDC): what EEDC services send to.
+    group: Ipv4Addr::new(239, 255, 238, 220),
     port: 61148,
     decode: decode_eedc,
 }];
 
-/// Decoder for `[ff02::eedc:1]:61148`, which several EEDC services share.
+/// Decoder for `239.255.238.220:61148`, which several EEDC services share.
 ///
 /// Their heartbeats have no type field, but all of them put `service_name` in
 /// field 1. So the packet is decoded as can2modbus first (protobuf skips
@@ -128,9 +128,9 @@ fn decode_eedc(buf: &[u8]) -> Result<Heartbeat, prost::DecodeError> {
     let c2m = Can2ModbusHeartbeat::decode(buf)?;
     if c2m
         .service_name
-        .eq_ignore_ascii_case(MODBUSTCP2TCP_SERVICE_NAME)
+        .eq_ignore_ascii_case(MODBUSRTU2TCP_SERVICE_NAME)
     {
-        return ModbusTcp2TcpHeartbeat::decode(buf).map(Heartbeat::ModbusTcp2Tcp);
+        return ModbusRtu2TcpHeartbeat::decode(buf).map(Heartbeat::ModbusRtu2Tcp);
     }
     Ok(Heartbeat::Can2Modbus(c2m))
 }
@@ -271,9 +271,9 @@ mod tests {
         })
     }
 
-    fn mt2t(serial: u32, seq: u32) -> ModbusTcp2TcpHeartbeat {
-        ModbusTcp2TcpHeartbeat {
-            service_name: MODBUSTCP2TCP_SERVICE_NAME.into(),
+    fn mt2t(serial: u32, seq: u32) -> ModbusRtu2TcpHeartbeat {
+        ModbusRtu2TcpHeartbeat {
+            service_name: MODBUSRTU2TCP_SERVICE_NAME.into(),
             serial_number: serial,
             sequence_number: seq,
             rs485_port: "/dev/ttyUSB0".into(),
@@ -289,9 +289,9 @@ mod tests {
     #[test]
     fn tracks_updates_and_missed_heartbeats() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("[fe80::1]:40000"), c2m(1, 10), 1_000);
+        reg.record(addr("192.168.1.10:40000"), c2m(1, 10), 1_000);
         // Different source port, same instance.
-        reg.record(addr("[fe80::1]:40001"), c2m(1, 13), 2_000);
+        reg.record(addr("192.168.1.10:40001"), c2m(1, 13), 2_000);
 
         let list = reg.list();
         assert_eq!(list.len(), 1);
@@ -304,9 +304,9 @@ mod tests {
     #[test]
     fn separates_instances_and_prunes_stale() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("[fe80::1]:1"), c2m(1, 0), 0);
-        reg.record(addr("[fe80::1]:1"), c2m(2, 0), 4_000);
-        reg.record(addr("[fe80::2]:1"), c2m(1, 0), 4_000);
+        reg.record(addr("192.168.1.10:1"), c2m(1, 0), 0);
+        reg.record(addr("192.168.1.10:1"), c2m(2, 0), 4_000);
+        reg.record(addr("192.168.1.11:1"), c2m(1, 0), 4_000);
         assert_eq!(reg.list().len(), 3);
 
         reg.prune(6_000, DEFAULT_TIMEOUT_MS);
@@ -324,40 +324,44 @@ mod tests {
     }
 
     #[test]
-    fn decodes_modbustcp2tcp_packet_on_shared_endpoint() {
+    fn decodes_modbusrtu2tcp_packet_on_shared_endpoint() {
         let bytes = mt2t(7, 3).encode_to_vec();
         let decoded = (ENDPOINTS[0].decode)(&bytes).unwrap();
-        assert_eq!(decoded, Heartbeat::ModbusTcp2Tcp(mt2t(7, 3)));
-        assert_eq!(decoded.kind(), "modbustcp2tcp");
+        assert_eq!(decoded, Heartbeat::ModbusRtu2Tcp(mt2t(7, 3)));
+        assert_eq!(decoded.kind(), "modbusrtu2tcp");
         assert_eq!(decoded.instance_id(), "7");
 
         // Matched case-insensitively.
-        let lower = ModbusTcp2TcpHeartbeat {
-            service_name: "modbustcp2tcp".into(),
+        let lower = ModbusRtu2TcpHeartbeat {
+            service_name: "modbusrtu2tcp".into(),
             ..mt2t(7, 3)
         };
         assert_eq!(
             (ENDPOINTS[0].decode)(&lower.encode_to_vec())
                 .unwrap()
                 .kind(),
-            "modbustcp2tcp"
+            "modbusrtu2tcp"
         );
     }
 
     #[test]
     fn same_host_and_serial_are_separate_services_per_kind() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("[fe80::1]:1"), c2m(1, 0), 0);
-        reg.record(addr("[fe80::1]:2"), Heartbeat::ModbusTcp2Tcp(mt2t(1, 0)), 0);
+        reg.record(addr("192.168.1.10:1"), c2m(1, 0), 0);
+        reg.record(
+            addr("192.168.1.10:2"),
+            Heartbeat::ModbusRtu2Tcp(mt2t(1, 0)),
+            0,
+        );
         assert_eq!(reg.list().len(), 2);
     }
 
     #[test]
     fn serializes_with_kind_tag() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("[fe80::1]:61148"), c2m(7, 1), 0);
+        reg.record(addr("192.168.1.10:61148"), c2m(7, 1), 0);
         let json = serde_json::to_value(&reg.list()[0]).unwrap();
-        assert_eq!(json["sourceAddr"], "[fe80::1]:61148");
+        assert_eq!(json["sourceAddr"], "192.168.1.10:61148");
         assert_eq!(json["instanceId"], "7");
         assert_eq!(json["heartbeat"]["kind"], "can2modbus");
         assert_eq!(json["heartbeat"]["serialNumber"], 7);
