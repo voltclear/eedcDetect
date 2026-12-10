@@ -66,8 +66,8 @@ Keep `@tauri-apps/api` / `@tauri-apps/cli` on the same minor version as the `tau
 | Task | Command |
 | --- | --- |
 | Frontend only, in a browser (mock data, no Rust) | `npm run dev` → http://localhost:1420 |
-| Desktop app with hot reload | `npm run tauri dev` |
-| Desktop app release bundle | `npm run tauri build` |
+| Desktop app with hot reload | `npm run app:dev` |
+| Desktop app release bundle | `npm run app:build` |
 | Test / lint Rust | `cargo test` / `cargo clippy --all-targets` |
 | Also test real multicast (needs a multicast-capable interface) | `cargo test -- --include-ignored` |
 
