@@ -1,10 +1,9 @@
 //! EEDC services discovered through their multicast heartbeats.
 //!
-//! Different EEDC services send differently shaped heartbeats. Each shape is a
-//! protobuf message in `proto/*.proto` (Rust types generated into
-//! [`crate::proto`]) and one variant of [`Heartbeat`]. Everything else
-//! (listener, registry, Tauri commands, UI table) works on the common
-//! [`Service`] wrapper.
+//! Each heartbeat shape is a protobuf message in `proto/*.proto` (Rust types
+//! generated into [`crate::proto`]) and one variant of [`Heartbeat`].
+//! Everything else (listener, registry, Tauri commands, UI table) works on
+//! the common [`Service`] wrapper. Today the only type is eedcLogger's.
 //!
 //! # Adding a new heartbeat type
 //!
@@ -13,11 +12,10 @@
 //!    `#[serde(rename = "...")]` kind tag.
 //! 3. Fill in the `match` arms in [`Heartbeat`]'s methods (the compiler will
 //!    point at every one).
-//! 4. Add a [`HeartbeatEndpoint`] to [`ENDPOINTS`] with its multicast group,
-//!    port and decoder. If it uses the shared EEDC endpoint, add it to
-//!    [`decode_eedc`] instead, matched by `service_name`.
+//! 4. If it uses the shared EEDC endpoint, match it by `service_name` in
+//!    [`decode_eedc`]; otherwise add a [`HeartbeatEndpoint`] to [`ENDPOINTS`].
 //! 5. Mirror the message in `src/api.ts` (`Heartbeat` union) and add a case
-//!    to `detailsOf` in `src/main.ts`.
+//!    to `detailsOf` / `derivedOf` in `src/main.ts`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -34,24 +32,22 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 // Heartbeat types
 // ---------------------------------------------------------------------------
 
-/// Heartbeat sent by can2modbus (`proto/can2modbus.proto`).
-pub type Can2ModbusHeartbeat = proto::can2modbus::v1::Heartbeat;
+/// Heartbeat sent by eedcLogger (`proto/eedclogger.proto`).
+pub type EedcLoggerHeartbeat = proto::eedclogger::v1::Heartbeat;
 
-/// Heartbeat sent by ModbusRTU2TCP (`proto/modbusrtu2tcp.proto`).
-pub type ModbusRtu2TcpHeartbeat = proto::modbusrtu2tcp::v1::Heartbeat;
+/// `service_name` eedcLogger sends (compared case-insensitively).
+pub const EEDCLOGGER_SERVICE_NAME: &str = "eedcLogger";
 
-/// `service_name` ModbusRTU2TCP sends by default (compared case-insensitively).
-pub const MODBUSRTU2TCP_SERVICE_NAME: &str = "ModbusRTU2TCP";
+/// eedcLogger's web UI port, used if a heartbeat has no usable `web_url`.
+pub const EEDCLOGGER_DEFAULT_WEB_PORT: u16 = 8000;
 
 /// A decoded heartbeat. Serialized with a `kind` tag so the frontend can tell
-/// the types apart, e.g. `{ "kind": "can2modbus", "serviceName": ..., ... }`.
+/// the types apart, e.g. `{ "kind": "eedclogger", "serviceName": ..., ... }`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind")]
 pub enum Heartbeat {
-    #[serde(rename = "can2modbus")]
-    Can2Modbus(Can2ModbusHeartbeat),
-    #[serde(rename = "modbusrtu2tcp")]
-    ModbusRtu2Tcp(ModbusRtu2TcpHeartbeat),
+    #[serde(rename = "eedclogger")]
+    EedcLogger(EedcLoggerHeartbeat),
     // New service types go here, e.g.:
     // #[serde(rename = "foo")]
     // Foo(proto::foo::v1::Heartbeat),
@@ -61,16 +57,14 @@ impl Heartbeat {
     /// Short identifier of the heartbeat type (same as the serde `kind` tag).
     pub fn kind(&self) -> &'static str {
         match self {
-            Heartbeat::Can2Modbus(_) => "can2modbus",
-            Heartbeat::ModbusRtu2Tcp(_) => "modbusrtu2tcp",
+            Heartbeat::EedcLogger(_) => "eedclogger",
         }
     }
 
     /// Human-readable name the service announces.
     pub fn service_name(&self) -> &str {
         match self {
-            Heartbeat::Can2Modbus(h) => &h.service_name,
-            Heartbeat::ModbusRtu2Tcp(h) => &h.service_name,
+            Heartbeat::EedcLogger(h) => &h.service_name,
         }
     }
 
@@ -79,23 +73,78 @@ impl Heartbeat {
     /// number, UUID, ...); return an empty string if it has nothing.
     pub fn instance_id(&self) -> String {
         match self {
-            Heartbeat::Can2Modbus(h) => h.serial_number.to_string(),
-            Heartbeat::ModbusRtu2Tcp(h) => h.serial_number.to_string(),
+            Heartbeat::EedcLogger(h) if !h.serial.is_empty() => h.serial.clone(),
+            Heartbeat::EedcLogger(h) => h.serial_number.to_string(),
         }
     }
 
     /// Per-packet counter, if the heartbeat type has one.
     pub fn sequence_number(&self) -> Option<u32> {
         match self {
-            Heartbeat::Can2Modbus(h) => Some(h.sequence_number),
-            Heartbeat::ModbusRtu2Tcp(h) => Some(h.sequence_number),
+            Heartbeat::EedcLogger(h) => Some(h.sequence_number),
         }
     }
+
+    /// The service's web UI (where to log in), if it has one. `source` is
+    /// the heartbeat's source address, used when the heartbeat carries no
+    /// usable address of its own.
+    pub fn web_ui_url(&self, source: IpAddr) -> Option<String> {
+        match self {
+            Heartbeat::EedcLogger(h) => Some(eedclogger_web_ui(h, source)),
+        }
+    }
+}
+
+/// eedcLogger's web UI: its `web_url` if that is plain `http(s)://<ip>[:port]/...`
+/// on the heartbeat's own `ip_address`; else `http://<ip_address>:8000/`. If
+/// `ip_address` is missing or unspecified, the heartbeat's source IP is used.
+/// Only URLs built this way are opened, so a heartbeat can't make eedcDetect
+/// open anything but a web page on the device that announced it.
+fn eedclogger_web_ui(h: &EedcLoggerHeartbeat, source: IpAddr) -> String {
+    let ip = match h.ip_address.parse::<Ipv4Addr>() {
+        Ok(ip) if !ip.is_unspecified() => IpAddr::V4(ip),
+        _ => source,
+    };
+    let host = match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    if let Some((scheme, rest)) = h
+        .web_url
+        .strip_prefix("http://")
+        .map(|r| ("http", r))
+        .or_else(|| h.web_url.strip_prefix("https://").map(|r| ("https", r)))
+    {
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        // An unparsable port leaves no host, so it doesn't match.
+        let (url_host, port) = match authority.rsplit_once(':') {
+            Some((hst, p)) => match p.parse::<u16>() {
+                Ok(p) => (hst, Some(p)),
+                Err(_) => ("", None),
+            },
+            None => (authority, None),
+        };
+        let path_ok = path
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '<' | '>' | '\\' | '`'));
+        if url_host == host && path_ok {
+            let path = if path.is_empty() { "/" } else { path };
+            return match port {
+                Some(p) => format!("{scheme}://{host}:{p}{path}"),
+                None => format!("{scheme}://{host}{path}"),
+            };
+        }
+    }
+    format!("http://{host}:{EEDCLOGGER_DEFAULT_WEB_PORT}/")
 }
 
 // ---------------------------------------------------------------------------
 // Where heartbeats arrive
 // ---------------------------------------------------------------------------
+
+/// Result of decoding one datagram: a heartbeat, or `None` for a valid
+/// heartbeat of a service type eedcDetect doesn't show.
+pub type Decoded = Result<Option<Heartbeat>, prost::DecodeError>;
 
 /// A multicast group/port the listener joins, and how to decode its packets.
 #[derive(Debug, Clone, Copy)]
@@ -105,7 +154,7 @@ pub struct HeartbeatEndpoint {
     /// IPv4 multicast group.
     pub group: Ipv4Addr,
     pub port: u16,
-    pub decode: fn(&[u8]) -> Result<Heartbeat, prost::DecodeError>,
+    pub decode: fn(&[u8]) -> Decoded,
 }
 
 /// Every endpoint the listener joins. One socket/thread each.
@@ -117,22 +166,22 @@ pub const ENDPOINTS: &[HeartbeatEndpoint] = &[HeartbeatEndpoint {
     decode: decode_eedc,
 }];
 
-/// Decoder for `239.255.238.220:61148`, which several EEDC services share.
+/// Decoder for `239.255.238.220:61148`, which every EEDC service shares.
 ///
-/// Their heartbeats have no type field, but all of them put `service_name` in
-/// field 1. So the packet is decoded as can2modbus first (protobuf skips
-/// fields it doesn't know), and decoded again with the matching message if
-/// `service_name` names another service type. Anything else is can2modbus,
-/// whose `service_name` is configurable.
-fn decode_eedc(buf: &[u8]) -> Result<Heartbeat, prost::DecodeError> {
-    let c2m = Can2ModbusHeartbeat::decode(buf)?;
-    if c2m
+/// The heartbeats have no type field, but all of them put `service_name` in
+/// field 1, so the type is told by that name. Heartbeats of other EEDC
+/// services (can2modbus, ModbusRTU2TCP, ...) decode too, as protobuf skips or
+/// reinterprets fields, so they are recognized by name and ignored.
+fn decode_eedc(buf: &[u8]) -> Decoded {
+    let hb = EedcLoggerHeartbeat::decode(buf)?;
+    if hb
         .service_name
-        .eq_ignore_ascii_case(MODBUSRTU2TCP_SERVICE_NAME)
+        .eq_ignore_ascii_case(EEDCLOGGER_SERVICE_NAME)
     {
-        return ModbusRtu2TcpHeartbeat::decode(buf).map(Heartbeat::ModbusRtu2Tcp);
+        Ok(Some(Heartbeat::EedcLogger(hb)))
+    } else {
+        Ok(None)
     }
-    Ok(Heartbeat::Can2Modbus(c2m))
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +230,9 @@ pub struct Service {
     pub heartbeat_count: u64,
     /// Heartbeats missed according to the sequence number, if the type has one.
     pub missed_count: u64,
+    /// The service's web UI, from [`Heartbeat::web_ui_url`]; opened by the
+    /// Open button (`open_web_ui` in `lib.rs`).
+    pub web_ui_url: Option<String>,
     pub heartbeat: Heartbeat,
 }
 
@@ -210,6 +262,7 @@ impl ServiceRegistry {
                 svc.source_addr = source;
                 svc.last_seen_ms = now_ms;
                 svc.heartbeat_count += 1;
+                svc.web_ui_url = heartbeat.web_ui_url(source.ip());
                 svc.heartbeat = heartbeat;
             }
             None => {
@@ -226,6 +279,7 @@ impl ServiceRegistry {
                     last_seen_ms: now_ms,
                     heartbeat_count: 1,
                     missed_count: 0,
+                    web_ui_url: heartbeat.web_ui_url(source.ip()),
                     heartbeat,
                 };
                 self.services.insert(key, svc);
@@ -237,6 +291,11 @@ impl ServiceRegistry {
     pub fn prune(&mut self, now_ms: u64, timeout_ms: u64) {
         self.services
             .retain(|_, svc| now_ms.saturating_sub(svc.last_seen_ms) <= timeout_ms);
+    }
+
+    /// The service with this [`Service::id`].
+    pub fn get(&self, id: &str) -> Option<&Service> {
+        self.services.values().find(|s| s.id == id)
     }
 
     /// Snapshot of all services, sorted for a stable display order.
@@ -259,39 +318,39 @@ pub fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    fn c2m(serial: u32, seq: u32) -> Heartbeat {
-        Heartbeat::Can2Modbus(Can2ModbusHeartbeat {
-            service_name: "can2modbus".into(),
-            serial_number: serial,
+    fn logger(serial: &str, seq: u32) -> EedcLoggerHeartbeat {
+        EedcLoggerHeartbeat {
+            service_name: EEDCLOGGER_SERVICE_NAME.into(),
+            serial_number: 0,
             sequence_number: seq,
-            modbus_addr: "0.0.0.0:502".into(),
-            can_interface: "can0".into(),
-            modbus_bind: "0.0.0.0:502".into(),
-            dbc_filename: "SimpBMS.dbc".into(),
-        })
+            ip_address: "192.168.1.20".into(),
+            interface: "br-eth1".into(),
+            web_url: "http://192.168.1.20:8000/".into(),
+            serial: serial.into(),
+            version: "0.1.0".into(),
+            description: "Inverter 3".into(),
+            location: "Cabinet B".into(),
+        }
     }
 
-    fn mt2t(serial: u32, seq: u32) -> ModbusRtu2TcpHeartbeat {
-        ModbusRtu2TcpHeartbeat {
-            service_name: MODBUSRTU2TCP_SERVICE_NAME.into(),
-            serial_number: serial,
-            sequence_number: seq,
-            rs485_port: "/dev/ttyUSB0".into(),
-            modbus_addr: "0.0.0.0:502".into(),
-            modbus_bind: "0.0.0.0:502".into(),
-        }
+    fn hb(serial: &str, seq: u32) -> Heartbeat {
+        Heartbeat::EedcLogger(logger(serial, seq))
     }
 
     fn addr(s: &str) -> SocketAddr {
         s.parse().unwrap()
     }
 
+    fn url(h: EedcLoggerHeartbeat, source: &str) -> Option<String> {
+        Heartbeat::EedcLogger(h).web_ui_url(source.parse().unwrap())
+    }
+
     #[test]
     fn tracks_updates_and_missed_heartbeats() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("192.168.1.10:40000"), c2m(1, 10), 1_000);
+        reg.record(addr("192.168.1.20:40000"), hb("EL-1", 10), 1_000);
         // Different source port, same instance.
-        reg.record(addr("192.168.1.10:40001"), c2m(1, 13), 2_000);
+        reg.record(addr("192.168.1.20:40001"), hb("EL-1", 13), 2_000);
 
         let list = reg.list();
         assert_eq!(list.len(), 1);
@@ -299,14 +358,15 @@ mod tests {
         assert_eq!(list[0].missed_count, 2);
         assert_eq!(list[0].first_seen_ms, 1_000);
         assert_eq!(list[0].last_seen_ms, 2_000);
+        assert_eq!(reg.get(&list[0].id).unwrap().instance_id, "EL-1");
     }
 
     #[test]
     fn separates_instances_and_prunes_stale() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("192.168.1.10:1"), c2m(1, 0), 0);
-        reg.record(addr("192.168.1.10:1"), c2m(2, 0), 4_000);
-        reg.record(addr("192.168.1.11:1"), c2m(1, 0), 4_000);
+        reg.record(addr("192.168.1.20:1"), hb("EL-1", 0), 0);
+        reg.record(addr("192.168.1.20:1"), hb("EL-2", 0), 4_000);
+        reg.record(addr("192.168.1.21:1"), hb("EL-1", 0), 4_000);
         assert_eq!(reg.list().len(), 3);
 
         reg.prune(6_000, DEFAULT_TIMEOUT_MS);
@@ -314,56 +374,109 @@ mod tests {
     }
 
     #[test]
-    fn decodes_can2modbus_packet() {
-        let Heartbeat::Can2Modbus(original) = c2m(42, 9) else {
-            unreachable!()
+    fn decodes_eedclogger_and_ignores_other_services() {
+        let bytes = logger("EL-1", 9).encode_to_vec();
+        assert_eq!((ENDPOINTS[0].decode)(&bytes).unwrap(), Some(hb("EL-1", 9)));
+
+        // Matched case-insensitively.
+        let lower = EedcLoggerHeartbeat {
+            service_name: "eedclogger".into(),
+            ..logger("", 1)
         };
-        let bytes = original.encode_to_vec();
-        assert_eq!((ENDPOINTS[0].decode)(&bytes).unwrap(), c2m(42, 9));
+        assert!(
+            (ENDPOINTS[0].decode)(&lower.encode_to_vec())
+                .unwrap()
+                .is_some()
+        );
+
+        // can2modbus / ModbusRTU2TCP heartbeats on the same group: field 1 is
+        // their name, the other fields are strings and varints like ours.
+        let other = EedcLoggerHeartbeat {
+            service_name: "CAN2Modbus".into(),
+            ..logger("", 1)
+        };
+        assert_eq!((ENDPOINTS[0].decode)(&other.encode_to_vec()).unwrap(), None);
+
         assert!((ENDPOINTS[0].decode)(&[0xff, 0xff]).is_err());
     }
 
     #[test]
-    fn decodes_modbusrtu2tcp_packet_on_shared_endpoint() {
-        let bytes = mt2t(7, 3).encode_to_vec();
-        let decoded = (ENDPOINTS[0].decode)(&bytes).unwrap();
-        assert_eq!(decoded, Heartbeat::ModbusRtu2Tcp(mt2t(7, 3)));
-        assert_eq!(decoded.kind(), "modbusrtu2tcp");
-        assert_eq!(decoded.instance_id(), "7");
+    fn instance_id_falls_back_to_serial_number() {
+        let h = Heartbeat::EedcLogger(EedcLoggerHeartbeat {
+            serial_number: 42,
+            ..logger("", 1)
+        });
+        assert_eq!(h.instance_id(), "42");
+        assert_eq!(hb("EL-1", 1).instance_id(), "EL-1");
+    }
 
-        // Matched case-insensitively.
-        let lower = ModbusRtu2TcpHeartbeat {
-            service_name: "modbusrtu2tcp".into(),
-            ..mt2t(7, 3)
+    #[test]
+    fn web_ui_url_uses_heartbeat_address() {
+        assert_eq!(
+            url(logger("", 1), "10.0.0.9").as_deref(),
+            Some("http://192.168.1.20:8000/")
+        );
+        let https = EedcLoggerHeartbeat {
+            web_url: "https://192.168.1.20/login".into(),
+            ..logger("", 1)
         };
         assert_eq!(
-            (ENDPOINTS[0].decode)(&lower.encode_to_vec())
-                .unwrap()
-                .kind(),
-            "modbusrtu2tcp"
+            url(https, "10.0.0.9").as_deref(),
+            Some("https://192.168.1.20/login")
         );
     }
 
     #[test]
-    fn same_host_and_serial_are_separate_services_per_kind() {
-        let mut reg = ServiceRegistry::default();
-        reg.record(addr("192.168.1.10:1"), c2m(1, 0), 0);
-        reg.record(
-            addr("192.168.1.10:2"),
-            Heartbeat::ModbusRtu2Tcp(mt2t(1, 0)),
-            0,
+    fn web_ui_url_falls_back_safely() {
+        // No address in the heartbeat: the source IP, default port.
+        let none = EedcLoggerHeartbeat {
+            ip_address: String::new(),
+            web_url: String::new(),
+            ..logger("", 1)
+        };
+        assert_eq!(
+            url(none, "10.0.0.9").as_deref(),
+            Some("http://10.0.0.9:8000/")
         );
-        assert_eq!(reg.list().len(), 2);
+        let unspecified = EedcLoggerHeartbeat {
+            ip_address: "0.0.0.0".into(),
+            web_url: "http://0.0.0.0:8000/".into(),
+            ..logger("", 1)
+        };
+        assert_eq!(
+            url(unspecified, "10.0.0.9").as_deref(),
+            Some("http://10.0.0.9:8000/")
+        );
+        // web_url pointing elsewhere, or not http(s): not opened as given.
+        for bad in [
+            "http://evil.example/",
+            "http://192.168.1.20.evil.example:8000/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://192.168.1.20:8000/\"x",
+            "http://192.168.1.20:99999/",
+        ] {
+            let h = EedcLoggerHeartbeat {
+                web_url: bad.into(),
+                ..logger("", 1)
+            };
+            assert_eq!(
+                url(h, "10.0.0.9").as_deref(),
+                Some("http://192.168.1.20:8000/"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
     fn serializes_with_kind_tag() {
         let mut reg = ServiceRegistry::default();
-        reg.record(addr("192.168.1.10:61148"), c2m(7, 1), 0);
+        reg.record(addr("192.168.1.20:61148"), hb("EL-7", 1), 0);
         let json = serde_json::to_value(&reg.list()[0]).unwrap();
-        assert_eq!(json["sourceAddr"], "192.168.1.10:61148");
-        assert_eq!(json["instanceId"], "7");
-        assert_eq!(json["heartbeat"]["kind"], "can2modbus");
-        assert_eq!(json["heartbeat"]["serialNumber"], 7);
+        assert_eq!(json["sourceAddr"], "192.168.1.20:61148");
+        assert_eq!(json["instanceId"], "EL-7");
+        assert_eq!(json["webUiUrl"], "http://192.168.1.20:8000/");
+        assert_eq!(json["heartbeat"]["kind"], "eedclogger");
+        assert_eq!(json["heartbeat"]["ipAddress"], "192.168.1.20");
     }
 }

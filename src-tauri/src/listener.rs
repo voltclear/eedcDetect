@@ -39,6 +39,8 @@ pub struct ListenerStatus {
     pub interfaces: Vec<String>,
     pub packets: u64,
     pub decode_errors: u64,
+    /// Heartbeats of EEDC services eedcDetect doesn't show (e.g. can2modbus).
+    pub ignored: u64,
 }
 
 pub type SharedRegistry = Arc<Mutex<ServiceRegistry>>;
@@ -91,8 +93,8 @@ fn run(ep: &HeartbeatEndpoint, idx: usize, registry: &SharedRegistry, status: &S
     }
 }
 
-/// Bind `0.0.0.0:port` with address reuse so other listeners (e.g.
-/// `can2modbus --listen`) can share the port.
+/// Bind `0.0.0.0:port` with address reuse so other listeners can share
+/// the port.
 pub(crate) fn open_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_reuse_address(true)?;
@@ -224,10 +226,14 @@ fn receive_loop(
         };
 
         match (ep.decode)(&buf[..len]) {
-            Ok(hb) => {
+            Ok(Some(hb)) => {
                 lock(registry).record(source, hb, service::now_ms());
                 set_status(status, idx, |s| s.packets += 1);
             }
+            Ok(None) => set_status(status, idx, |s| {
+                s.packets += 1;
+                s.ignored += 1;
+            }),
             Err(_) => set_status(status, idx, |s| s.decode_errors += 1),
         }
     }
@@ -248,7 +254,7 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{Can2ModbusHeartbeat, ENDPOINTS};
+    use crate::service::{ENDPOINTS, EedcLoggerHeartbeat};
     use prost::Message;
 
     /// End to end over loopback: a socket bound like the listener receives a
@@ -268,11 +274,11 @@ mod tests {
         let status: SharedStatus = Default::default();
         spawn_all(std::slice::from_ref(ep), registry.clone(), status.clone());
 
-        let hb = Can2ModbusHeartbeat {
-            service_name: "can2modbus".into(),
-            serial_number: 5,
+        let hb = EedcLoggerHeartbeat {
+            service_name: "eedcLogger".into(),
             sequence_number: 1,
-            dbc_filename: "SimpBMS.dbc".into(),
+            ip_address: "127.0.0.1".into(),
+            serial: "EL-5".into(),
             ..Default::default()
         };
         let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -284,7 +290,11 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         let services = lock(&registry).list();
-        assert_eq!(services[0].instance_id, "5");
+        assert_eq!(services[0].instance_id, "EL-5");
+        assert_eq!(
+            services[0].web_ui_url.as_deref(),
+            Some("http://127.0.0.1:8000/")
+        );
         assert!(lock(&status)[0].packets >= 1);
     }
 
@@ -310,7 +320,8 @@ mod tests {
 
         let tx = UdpSocket::bind("0.0.0.0:0").unwrap();
         tx.set_multicast_loop_v4(true).unwrap();
-        let hb = Can2ModbusHeartbeat {
+        let hb = EedcLoggerHeartbeat {
+            service_name: "eedcLogger".into(),
             serial_number: 77,
             ..Default::default()
         };

@@ -13,7 +13,7 @@
     </header>
     <main>
       <div class="toolbar">
-        <h1>EEDC services</h1>
+        <h1>eedcLogger devices</h1>
         <span id="count" class="muted"></span>
         <button id="refresh" type="button">Refresh</button>
       </div>
@@ -26,15 +26,16 @@
             <th>Service</th>
             <th>Instance</th>
             <th>Source</th>
-            <th>Details</th>
+            <th>Address · description · version</th>
             <th>Heartbeats</th>
             <th>Last seen</th>
+            <th aria-label="Web UI"></th>
           </tr>
         </thead>
         <tbody id="services"></tbody>
       </table>
       <p id="empty" class="muted" hidden>
-        No services detected yet. Waiting for heartbeats&hellip;
+        No eedcLogger detected yet. Waiting for heartbeats&hellip;
       </p>
     </main>
     <script type="module" src="/src/main.ts"></script>

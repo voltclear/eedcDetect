@@ -36,58 +36,25 @@ function ago(ms: number): string {
   return s < 60 ? `${s}s ago` : `${Math.round(s / 60)}m ago`;
 }
 
-/** Host part of "host:port": "10.0.0.1" from "10.0.0.1:502", "::" from "[::]:502". */
-function hostOf(addr: string): string {
-  const v6 = addr.match(/^\[(.+)\]:\d+$/);
-  return v6 ? v6[1] : addr.replace(/:\d+$/, "");
-}
-
-/**
- * Where a Modbus client should connect, per can2modbus.proto and
- * modbusrtu2tcp.proto: `modbus_addr` itself, which each service fills with
- * the address of the interface the heartbeat was sent on (e.g. its DHCP
- * address). Only if it is still unspecified (0.0.0.0 / ::, an interface
- * without a usable address, or an older service) use the heartbeat's
- * source IP with its port.
- */
-function modbusEndpoint(modbusAddr: string, sourceAddr: string): string {
-  if (!modbusAddr) return "";
-  const host = hostOf(modbusAddr);
-  const port = modbusAddr.slice(modbusAddr.lastIndexOf(":") + 1);
-  if (host !== "0.0.0.0" && host !== "::") return modbusAddr;
-  const src = hostOf(sourceAddr);
-  return src.includes(":") ? `[${src}]:${port}` : `${src}:${port}`;
-}
-
 /** One-line summary for the table. Add a case for every new heartbeat type. */
-function detailsOf(hb: Heartbeat, s: Service): string {
+function detailsOf(hb: Heartbeat): string {
   switch (hb.kind) {
-    case "can2modbus":
+    case "eedclogger":
       return [
-        `modbus ${modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "stopped"}`,
-        `can ${hb.canInterface}`,
-        hb.dbcFilename,
+        `${hb.ipAddress || "no address"}${hb.interface ? ` (${hb.interface})` : ""}`,
+        [hb.description, hb.location].filter(Boolean).join(" @ "),
+        hb.version && `v${hb.version}`,
       ]
         .filter(Boolean)
         .join(" · ");
-    case "modbusrtu2tcp":
-      return [
-        `modbus ${modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not listening"}`,
-        `rs485 ${hb.rs485Port || "—"}`,
-      ].join(" · ");
   }
 }
 
 /** Extra derived values shown in the expanded view, per heartbeat type. */
 function derivedOf(hb: Heartbeat, s: Service): [string, string][] {
   switch (hb.kind) {
-    case "can2modbus":
-      return [["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not running"]];
-    case "modbusrtu2tcp":
-      return [
-        ["Modbus endpoint", modbusEndpoint(hb.modbusAddr, s.sourceAddr) || "not listening"],
-        ["RS-485 port", hb.rs485Port || "—"],
-      ];
+    case "eedclogger":
+      return [["Web UI (Open)", s.webUiUrl ?? "none"]];
   }
 }
 
@@ -124,6 +91,25 @@ function fieldList(s: Service): HTMLDListElement {
   return dl;
 }
 
+/** Opens the service's web UI (eedcLogger: its login page) in the browser. */
+function openButton(s: Service): HTMLButtonElement {
+  const button = el("button", {
+    type: "button",
+    className: "open",
+    disabled: !s.webUiUrl,
+    title: s.webUiUrl ? `Open ${s.webUiUrl} in the browser to log in` : "No web UI",
+  }, "Open");
+  button.addEventListener("click", async (e) => {
+    e.stopPropagation(); // not a click on the row (expand)
+    try {
+      await api.openWebUi(s);
+    } catch (err) {
+      count.textContent = `Open: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+  return button;
+}
+
 function rows(s: Service): HTMLTableRowElement[] {
   const open = expanded.has(s.id);
   const tr = el(
@@ -134,16 +120,17 @@ function rows(s: Service): HTMLTableRowElement[] {
     el("td", {}, s.serviceName || "(unnamed)"),
     el("td", {}, s.instanceId),
     el("td", {}, s.sourceAddr),
-    el("td", {}, detailsOf(s.heartbeat, s)),
+    el("td", {}, detailsOf(s.heartbeat)),
     el("td", {}, s.missedCount ? `${s.heartbeatCount} (${s.missedCount} missed)` : String(s.heartbeatCount)),
     el("td", {}, ago(s.lastSeenMs)),
+    el("td", {}, openButton(s)),
   );
   tr.addEventListener("click", () => {
     if (!expanded.delete(s.id)) expanded.add(s.id);
     renderServices(lastServices);
   });
   if (!open) return [tr];
-  const detail = el("tr", { className: "detail" }, el("td", { colSpan: 8 }, fieldList(s)));
+  const detail = el("tr", { className: "detail" }, el("td", { colSpan: 9 }, fieldList(s)));
   return [tr, detail];
 }
 
@@ -160,6 +147,7 @@ function renderListeners(status: ListenerStatus[]) {
       const ok = l.listening && !l.error;
       const text = ok
         ? `${l.name} ${l.endpoint} on ${l.interfaces.join(", ")} · ${l.packets} packets` +
+          (l.ignored ? ` · ${l.ignored} from other services` : "") +
           (l.decodeErrors ? ` · ${l.decodeErrors} undecodable` : "")
         : `${l.name} ${l.endpoint}: ${l.error ?? "starting…"}`;
       return el("span", { className: `listener ${ok ? "ok" : "err"}` }, text);
