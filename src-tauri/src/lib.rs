@@ -11,11 +11,12 @@ fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Services heard from recently, with their latest heartbeat.
+/// Every service heard from, with its latest heartbeat; those silent for
+/// longer than the timeout are marked lost.
 #[tauri::command]
 fn list_services(registry: tauri::State<'_, SharedRegistry>) -> Vec<Service> {
     let mut reg = lock(&registry);
-    reg.prune(service::now_ms(), service::DEFAULT_TIMEOUT_MS);
+    reg.mark_lost(service::now_ms(), service::DEFAULT_TIMEOUT_MS);
     reg.list()
 }
 
@@ -35,12 +36,17 @@ fn open_web_ui(
     registry: tauri::State<'_, SharedRegistry>,
     id: String,
 ) -> Result<String, String> {
-    let url = lock(&registry)
-        .get(&id)
-        .ok_or("the service is gone")?
+    let mut reg = lock(&registry);
+    reg.mark_lost(service::now_ms(), service::DEFAULT_TIMEOUT_MS);
+    let svc = reg.get(&id).ok_or("the service is gone")?;
+    if svc.lost {
+        return Err("the service is lost (no heartbeats)".into());
+    }
+    let url = svc
         .web_ui_url
         .clone()
         .ok_or("the service has no web UI")?;
+    drop(reg);
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(|e| format!("could not open {url}: {e}"))?;

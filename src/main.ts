@@ -36,17 +36,24 @@ function ago(ms: number): string {
   return s < 60 ? `${s}s ago` : `${Math.round(s / 60)}m ago`;
 }
 
-/** One-line summary for the table. Add a case for every new heartbeat type. */
-function detailsOf(hb: Heartbeat): string {
+/** Table cells taken from the heartbeat, each in its own column so they line up across rows. */
+interface Columns {
+  version: string;
+  address: string;
+  description: string;
+  location: string;
+}
+
+/** Add a case for every new heartbeat type. */
+function columnsOf(hb: Heartbeat): Columns {
   switch (hb.kind) {
     case "eedclogger":
-      return [
-        `${hb.ipAddress || "no address"}${hb.interface ? ` (${hb.interface})` : ""}`,
-        [hb.description, hb.location].filter(Boolean).join(" @ "),
-        hb.version && `v${hb.version}`,
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      return {
+        version: hb.version && `v${hb.version}`,
+        address: `${hb.ipAddress || "no address"}${hb.interface ? ` (${hb.interface})` : ""}`,
+        description: hb.description,
+        location: hb.location,
+      };
   }
 }
 
@@ -88,6 +95,7 @@ function fieldList(s: Service): HTMLDListElement {
   field("last seen", `${new Date(s.lastSeenMs).toLocaleString()} (${ago(s.lastSeenMs)})`);
   field("heartbeats received", s.heartbeatCount);
   field("heartbeats missed", s.missedCount);
+  field("status", s.lost ? "lost (no heartbeats)" : "alive");
   return dl;
 }
 
@@ -96,8 +104,12 @@ function openButton(s: Service): HTMLButtonElement {
   const button = el("button", {
     type: "button",
     className: "open",
-    disabled: !s.webUiUrl,
-    title: s.webUiUrl ? `Open ${s.webUiUrl} in the browser to log in` : "No web UI",
+    disabled: s.lost || !s.webUiUrl,
+    title: s.lost
+      ? "Heartbeats lost"
+      : s.webUiUrl
+        ? `Open ${s.webUiUrl} in the browser to log in`
+        : "No web UI",
   }, "Open");
   button.addEventListener("click", async (e) => {
     e.stopPropagation(); // not a click on the row (expand)
@@ -112,17 +124,23 @@ function openButton(s: Service): HTMLButtonElement {
 
 function rows(s: Service): HTMLTableRowElement[] {
   const open = expanded.has(s.id);
+  const c = columnsOf(s.heartbeat);
   const tr = el(
     "tr",
-    { className: `service${open ? " open" : ""}`, title: "Show heartbeat contents" },
+    {
+      className: `service${open ? " open" : ""}${s.lost ? " lost" : ""}`,
+      title: s.lost ? "Heartbeats lost · show last heartbeat contents" : "Show heartbeat contents",
+    },
     el("td", {}, el("span", { className: "chevron" }, "›")),
     el("td", {}, el("span", { className: "kind" }, s.heartbeat.kind)),
-    el("td", {}, s.serviceName || "(unnamed)"),
     el("td", {}, s.instanceId),
+    el("td", {}, c.version),
     el("td", {}, s.sourceAddr),
-    el("td", {}, detailsOf(s.heartbeat)),
+    el("td", {}, c.address),
+    el("td", {}, c.description),
+    el("td", {}, c.location),
     el("td", {}, s.missedCount ? `${s.heartbeatCount} (${s.missedCount} missed)` : String(s.heartbeatCount)),
-    el("td", {}, ago(s.lastSeenMs)),
+    el("td", {}, s.lost ? `Lost · ${ago(s.lastSeenMs)}` : ago(s.lastSeenMs)),
     el("td", {}, openButton(s)),
   );
   tr.addEventListener("click", () => {
@@ -130,7 +148,7 @@ function rows(s: Service): HTMLTableRowElement[] {
     renderServices(lastServices);
   });
   if (!open) return [tr];
-  const detail = el("tr", { className: "detail" }, el("td", { colSpan: 9 }, fieldList(s)));
+  const detail = el("tr", { className: "detail" }, el("td", { colSpan: 11 }, fieldList(s)));
   return [tr, detail];
 }
 
@@ -138,7 +156,8 @@ function renderServices(services: Service[]) {
   lastServices = services;
   tbody.replaceChildren(...services.flatMap(rows));
   empty.hidden = services.length > 0;
-  count.textContent = `${services.length} found`;
+  const lost = services.filter((s) => s.lost).length;
+  count.textContent = `${services.length} found` + (lost ? ` · ${lost} lost` : "");
 }
 
 function renderListeners(status: ListenerStatus[]) {

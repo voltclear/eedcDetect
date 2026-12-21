@@ -15,7 +15,7 @@
 //! 4. If it uses the shared EEDC endpoint, match it by `service_name` in
 //!    [`decode_eedc`]; otherwise add a [`HeartbeatEndpoint`] to [`ENDPOINTS`].
 //! 5. Mirror the message in `src/api.ts` (`Heartbeat` union) and add a case
-//!    to `detailsOf` / `derivedOf` in `src/main.ts`.
+//!    to `columnsOf` / `derivedOf` in `src/main.ts`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::proto;
 
-/// Default time after the last heartbeat before a service is considered gone.
+/// Default time after the last heartbeat before a service is considered lost.
 pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 
 // ---------------------------------------------------------------------------
@@ -90,7 +90,9 @@ impl Heartbeat {
     /// usable address of its own.
     pub fn web_ui_url(&self, source: IpAddr) -> Option<String> {
         match self {
-            Heartbeat::EedcLogger(h) => Some(eedclogger_web_ui(h, source)),
+            Heartbeat::EedcLogger(h) => Some(eedclogger_web_ui(h, source, || {
+                from_local_docker_bridge(source)
+            })),
         }
     }
 }
@@ -98,9 +100,19 @@ impl Heartbeat {
 /// eedcLogger's web UI: its `web_url` if that is plain `http(s)://<ip>[:port]/...`
 /// on the heartbeat's own `ip_address`; else `http://<ip_address>:8000/`. If
 /// `ip_address` is missing or unspecified, the heartbeat's source IP is used.
+///
+/// One exception: a `web_url` on `localhost` / `127.0.0.1` is used as given if
+/// `local_container()` says the sender is a container on this machine. That
+/// is eedcLogger's test container, whose own address the browser may not
+/// reach (Windows under WSL), announcing the port Docker publishes.
+///
 /// Only URLs built this way are opened, so a heartbeat can't make eedcDetect
 /// open anything but a web page on the device that announced it.
-fn eedclogger_web_ui(h: &EedcLoggerHeartbeat, source: IpAddr) -> String {
+fn eedclogger_web_ui(
+    h: &EedcLoggerHeartbeat,
+    source: IpAddr,
+    local_container: impl FnOnce() -> bool,
+) -> String {
     let ip = match h.ip_address.parse::<Ipv4Addr>() {
         Ok(ip) if !ip.is_unspecified() => IpAddr::V4(ip),
         _ => source,
@@ -127,15 +139,42 @@ fn eedclogger_web_ui(h: &EedcLoggerHeartbeat, source: IpAddr) -> String {
         let path_ok = path
             .chars()
             .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '<' | '>' | '\\' | '`'));
-        if url_host == host && path_ok {
+        let is_localhost = matches!(url_host, "localhost" | "127.0.0.1");
+        if path_ok && (url_host == host || (is_localhost && local_container())) {
             let path = if path.is_empty() { "/" } else { path };
             return match port {
-                Some(p) => format!("{scheme}://{host}:{p}{path}"),
-                None => format!("{scheme}://{host}{path}"),
+                Some(p) => format!("{scheme}://{url_host}:{p}{path}"),
+                None => format!("{scheme}://{url_host}{path}"),
             };
         }
     }
     format!("http://{host}:{EEDCLOGGER_DEFAULT_WEB_PORT}/")
+}
+
+/// Whether `source` is on a local Docker bridge: in the subnet of this
+/// machine's `docker0` or a Docker network's `br-<id>` (12 hex digits), so the
+/// sender is a container here.
+pub fn from_local_docker_bridge(source: IpAddr) -> bool {
+    let IpAddr::V4(src) = source else {
+        return false;
+    };
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return false;
+    };
+    ifaces.iter().any(|iface| {
+        let docker = iface.name == "docker0"
+            || iface
+                .name
+                .strip_prefix("br-")
+                .is_some_and(|id| id.len() == 12 && id.chars().all(|c| c.is_ascii_hexdigit()));
+        match &iface.addr {
+            if_addrs::IfAddr::V4(a) if docker => {
+                let mask = u32::from(a.netmask);
+                u32::from(a.ip) & mask == u32::from(src) & mask && a.ip != src
+            }
+            _ => false,
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +272,9 @@ pub struct Service {
     /// The service's web UI, from [`Heartbeat::web_ui_url`]; opened by the
     /// Open button (`open_web_ui` in `lib.rs`).
     pub web_ui_url: Option<String>,
+    /// No heartbeat within the timeout (see [`ServiceRegistry::mark_lost`]).
+    /// The service stays listed, but its web UI can't be opened.
+    pub lost: bool,
     pub heartbeat: Heartbeat,
 }
 
@@ -263,6 +305,7 @@ impl ServiceRegistry {
                 svc.last_seen_ms = now_ms;
                 svc.heartbeat_count += 1;
                 svc.web_ui_url = heartbeat.web_ui_url(source.ip());
+                svc.lost = false;
                 svc.heartbeat = heartbeat;
             }
             None => {
@@ -280,6 +323,7 @@ impl ServiceRegistry {
                     heartbeat_count: 1,
                     missed_count: 0,
                     web_ui_url: heartbeat.web_ui_url(source.ip()),
+                    lost: false,
                     heartbeat,
                 };
                 self.services.insert(key, svc);
@@ -287,10 +331,12 @@ impl ServiceRegistry {
         }
     }
 
-    /// Drop services not heard from within `timeout_ms`.
-    pub fn prune(&mut self, now_ms: u64, timeout_ms: u64) {
-        self.services
-            .retain(|_, svc| now_ms.saturating_sub(svc.last_seen_ms) <= timeout_ms);
+    /// Mark services not heard from within `timeout_ms` as lost. They stay
+    /// listed; the next heartbeat clears the mark.
+    pub fn mark_lost(&mut self, now_ms: u64, timeout_ms: u64) {
+        for svc in self.services.values_mut() {
+            svc.lost = now_ms.saturating_sub(svc.last_seen_ms) > timeout_ms;
+        }
     }
 
     /// The service with this [`Service::id`].
@@ -342,7 +388,7 @@ mod tests {
     }
 
     fn url(h: EedcLoggerHeartbeat, source: &str) -> Option<String> {
-        Heartbeat::EedcLogger(h).web_ui_url(source.parse().unwrap())
+        Some(eedclogger_web_ui(&h, source.parse().unwrap(), || false))
     }
 
     #[test]
@@ -362,15 +408,23 @@ mod tests {
     }
 
     #[test]
-    fn separates_instances_and_prunes_stale() {
+    fn separates_instances_and_keeps_lost() {
         let mut reg = ServiceRegistry::default();
         reg.record(addr("192.168.1.20:1"), hb("EL-1", 0), 0);
         reg.record(addr("192.168.1.20:1"), hb("EL-2", 0), 4_000);
         reg.record(addr("192.168.1.21:1"), hb("EL-1", 0), 4_000);
         assert_eq!(reg.list().len(), 3);
 
-        reg.prune(6_000, DEFAULT_TIMEOUT_MS);
-        assert_eq!(reg.list().len(), 2);
+        reg.mark_lost(6_000, DEFAULT_TIMEOUT_MS);
+        let list = reg.list();
+        assert_eq!(list.len(), 3, "lost services stay listed");
+        let lost: Vec<_> = list.iter().filter(|s| s.lost).map(|s| s.id.as_str()).collect();
+        assert_eq!(lost, ["eedclogger/192.168.1.20/eedcLogger/EL-1"]);
+
+        // A new heartbeat brings it back.
+        reg.record(addr("192.168.1.20:1"), hb("EL-1", 1), 7_000);
+        reg.mark_lost(7_000, DEFAULT_TIMEOUT_MS);
+        assert!(reg.list().iter().all(|s| !s.lost));
     }
 
     #[test]
@@ -469,6 +523,36 @@ mod tests {
     }
 
     #[test]
+    fn web_ui_url_localhost_only_for_local_container() {
+        let docker = EedcLoggerHeartbeat {
+            ip_address: "172.17.0.4".into(),
+            web_url: "http://localhost:18000/".into(),
+            ..logger("", 1)
+        };
+        let source: IpAddr = "172.17.0.4".parse().unwrap();
+        assert_eq!(
+            eedclogger_web_ui(&docker, source, || true),
+            "http://localhost:18000/"
+        );
+        // From the network: not opened as given.
+        assert_eq!(
+            eedclogger_web_ui(&docker, source, || false),
+            "http://172.17.0.4:8000/"
+        );
+        // Only localhost; other hosts still have to be the heartbeat's address.
+        let other = EedcLoggerHeartbeat {
+            web_url: "http://evil.example/".into(),
+            ..docker.clone()
+        };
+        assert_eq!(
+            eedclogger_web_ui(&other, source, || true),
+            "http://172.17.0.4:8000/"
+        );
+        // Not asked unless the URL is on localhost.
+        eedclogger_web_ui(&logger("", 1), source, || panic!("asked"));
+    }
+
+    #[test]
     fn serializes_with_kind_tag() {
         let mut reg = ServiceRegistry::default();
         reg.record(addr("192.168.1.20:61148"), hb("EL-7", 1), 0);
@@ -480,3 +564,4 @@ mod tests {
         assert_eq!(json["heartbeat"]["ipAddress"], "192.168.1.20");
     }
 }
+

@@ -23,7 +23,9 @@ It sends one copy out of each network port configured for DHCP (on the device `b
 
 Other EEDC services (can2modbus, ModbusRTU2TCP) send to the same group and port. eedcDetect tells the types apart by `service_name` and ignores everything that isn't `eedcLogger` (counted as "from other services" in the listener line).
 
-**Open** opens `web_url` only if it is `http(s)://` on the heartbeat's own `ip_address`; otherwise, or if it is missing, `http://<ip_address>:8000/`. If `ip_address` is missing or `0.0.0.0`, the heartbeat's source IP is used. The backend builds and checks the URL (`Service::web_ui_url`), and the frontend only passes the service id to `open_web_ui`, so a heartbeat can't make eedcDetect open anything else. The browser is opened with `tauri-plugin-opener`; under WSL that is the Windows default browser, which must be able to reach the address (it can't reach a Docker container's `172.17.x.x` address inside WSL).
+**Open** opens `web_url` only if it is `http(s)://` on the heartbeat's own `ip_address`; otherwise, or if it is missing, `http://<ip_address>:8000/`. If `ip_address` is missing or `0.0.0.0`, the heartbeat's source IP is used. The backend builds and checks the URL (`Service::web_ui_url`), and the frontend only passes the service id to `open_web_ui`, so a heartbeat can't make eedcDetect open anything else. The browser is opened with `tauri-plugin-opener`; under WSL that is the Windows default browser.
+
+One exception, for eedcLogger's test container: Windows can't reach a container's `172.17.x.x` address inside WSL, so the container announces the port Docker publishes, `web_url` `http://localhost:18000/`. A `localhost` / `127.0.0.1` `web_url` is opened as given only if the heartbeat comes from a local Docker bridge (the subnet of this machine's `docker0` or a `br-<id>` Docker network); from anywhere else it gets the rule above.
 
 ## Heartbeat types
 
@@ -31,14 +33,14 @@ The `.proto` files in `proto/` are the single source of truth. `proto/eedclogger
 
 Each service type is one variant of the `Heartbeat` enum in `src-tauri/src/service.rs`, sent to the frontend with a `kind` tag. Each multicast group and port to listen on is a `HeartbeatEndpoint` in `ENDPOINTS`.
 
-`src-tauri/src/listener.rs` runs one thread per endpoint. Each thread binds `0.0.0.0:<port>` with address reuse, so it can share the port with other listeners. It joins the group on every interface that has an IPv4 address, checking for new interfaces and addresses every 10 s, then decodes datagrams into `ServiceRegistry`. The registry tracks each instance by kind, source IP, service name and instance id (the `serial`, else `serial_number`). It counts heartbeats and missed sequence numbers, and drops devices that go quiet for 5 s.
+`src-tauri/src/listener.rs` runs one thread per endpoint. Each thread binds `0.0.0.0:<port>` with address reuse, so it can share the port with other listeners. It joins the group on every interface that has an IPv4 address, checking for new interfaces and addresses every 10 s, then decodes datagrams into `ServiceRegistry`. The registry tracks each instance by kind, source IP, service name and instance id (the `serial`, else `serial_number`). It counts heartbeats and missed sequence numbers, and marks devices that go quiet for 5 s as lost: they stay listed, greyed out, with Open disabled, until their next heartbeat.
 
 To add a new heartbeat type:
 
 1. Drop its `.proto` into `proto/` and add its package module to `src-tauri/src/proto.rs`.
 2. In `service.rs`, add a `Heartbeat` variant wrapping the generated message and fill in the `match` arms the compiler points to. If it uses the shared `239.255.238.220:61148`, match it by `service_name` in `decode_eedc`; otherwise add a `HeartbeatEndpoint` to `ENDPOINTS`.
 3. In `src/api.ts`, add the matching interface to the `Heartbeat` union.
-4. In `src/main.ts`, add cases to `detailsOf` and `derivedOf`. The expanded view already lists every field without changes.
+4. In `src/main.ts`, add cases to `columnsOf` and `derivedOf`. The expanded view already lists every field without changes.
 
 ## Known EEDC services
 

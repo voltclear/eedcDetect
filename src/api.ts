@@ -45,6 +45,8 @@ export interface Service {
   missedCount: number;
   /** Web UI to open (built and checked by the backend); null if none. */
   webUiUrl: string | null;
+  /** No heartbeat within the timeout; still listed, but can't be opened. */
+  lost: boolean;
   heartbeat: Heartbeat;
 }
 
@@ -93,6 +95,7 @@ const mockApi: Api = {
       seq: number,
       lastSeenAgoMs: number,
       missedCount = 0,
+      lost = false,
     ): Service => ({
       id: `eedclogger/${ip}/eedcLogger/${serial}`,
       serviceName: "eedcLogger",
@@ -103,6 +106,7 @@ const mockApi: Api = {
       heartbeatCount: ticks + 1,
       missedCount,
       webUiUrl: `http://${ip}:8000/`,
+      lost,
       heartbeat: {
         kind: "eedclogger",
         serviceName: "eedcLogger",
@@ -120,6 +124,7 @@ const mockApi: Api = {
     return [
       logger("192.168.1.20", "EL-000123", "Inverter 3", "Cabinet B", 4211, 400),
       logger("192.168.1.31", "EL-000124", "", "", 87, 2600, 3),
+      logger("192.168.1.42", "EL-000125", "Meter 1", "Roof", 12, 42_000, 0, true),
     ];
   },
   async openWebUi(service) {
