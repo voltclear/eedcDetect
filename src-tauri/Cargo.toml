@@ -1,6 +1,6 @@
 [package]
 name = "eedcDetect"
-description = "Detects EEDC services on the network via their multicast heartbeat"
+description = "Detects EEDC services on the network via their broadcast heartbeat"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

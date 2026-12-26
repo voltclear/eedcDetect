@@ -9,7 +9,7 @@ fn main() {
 }
 
 /// Generate Rust types for every `proto/*.proto` into `OUT_DIR`, one file
-/// per protobuf package (e.g. `can2modbus.v1.rs`). See `src/proto.rs`.
+/// per protobuf package (e.g. `eedclogger.v1.rs`). See `src/proto.rs`.
 fn compile_heartbeat_protos() {
     println!("cargo:rerun-if-changed={PROTO_DIR}");
 

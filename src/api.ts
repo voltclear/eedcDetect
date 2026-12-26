@@ -56,7 +56,6 @@ export interface ListenerStatus {
   endpoint: string;
   listening: boolean;
   error: string | null;
-  interfaces: string[];
   packets: number;
   decodeErrors: number;
   /** Heartbeats of EEDC services eedcDetect doesn't show. */
@@ -137,10 +136,9 @@ const mockApi: Api = {
     return [
       {
         name: "eedc",
-        endpoint: "239.255.238.220:61148",
+        endpoint: "broadcast:61148",
         listening: true,
         error: null,
-        interfaces: ["eth0 (#2, 192.168.1.5)"],
         packets: 3 * (ticks + 1),
         decodeErrors: 0,
         ignored: ticks + 1,

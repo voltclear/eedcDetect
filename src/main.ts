@@ -165,7 +165,7 @@ function renderListeners(status: ListenerStatus[]) {
     ...status.map((l) => {
       const ok = l.listening && !l.error;
       const text = ok
-        ? `${l.name} ${l.endpoint} on ${l.interfaces.join(", ")} · ${l.packets} packets` +
+        ? `${l.name} ${l.endpoint} · ${l.packets} packets` +
           (l.ignored ? ` · ${l.ignored} from other services` : "") +
           (l.decodeErrors ? ` · ${l.decodeErrors} undecodable` : "")
         : `${l.name} ${l.endpoint}: ${l.error ?? "starting…"}`;

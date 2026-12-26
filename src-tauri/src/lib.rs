@@ -20,7 +20,7 @@ fn list_services(registry: tauri::State<'_, SharedRegistry>) -> Vec<Service> {
     reg.list()
 }
 
-/// Health of each multicast listener.
+/// Health of each heartbeat listener.
 #[tauri::command]
 fn listener_status(status: tauri::State<'_, SharedStatus>) -> Vec<ListenerStatus> {
     lock(&status).clone()
@@ -42,10 +42,7 @@ fn open_web_ui(
     if svc.lost {
         return Err("the service is lost (no heartbeats)".into());
     }
-    let url = svc
-        .web_ui_url
-        .clone()
-        .ok_or("the service has no web UI")?;
+    let url = svc.web_ui_url.clone().ok_or("the service has no web UI")?;
     drop(reg);
     app.opener()
         .open_url(&url, None::<&str>)

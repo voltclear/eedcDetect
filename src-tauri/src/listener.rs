@@ -1,27 +1,24 @@
-//! Receives EEDC heartbeats over IPv4 multicast.
+//! Receives EEDC heartbeats over IPv4 broadcast.
 //!
 //! One background thread per [`HeartbeatEndpoint`]. Each thread binds a UDP
-//! socket to `0.0.0.0:<port>`, joins the multicast group on every interface
-//! with an IPv4 address (re-checking periodically so newly plugged
-//! interfaces and new DHCP addresses are picked up), decodes each datagram
-//! and records it in the [`ServiceRegistry`].
+//! socket to `0.0.0.0:<port>`, decodes each datagram and records it in the
+//! [`ServiceRegistry`].
+//!
+//! Bound to `0.0.0.0`, the socket receives heartbeats sent to the broadcast
+//! address of any subnet this machine is on, including interfaces that come up
+//! later. It joins no multicast group, so multicast copies are not received.
 
-use std::collections::BTreeMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::service::{self, HeartbeatEndpoint, ServiceRegistry};
 
-/// How often to look for new network interfaces to join the group on.
-const REJOIN_INTERVAL: Duration = Duration::from_secs(10);
-/// Socket read timeout, so the loop wakes up to re-check interfaces.
-const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// Largest datagram accepted.
 const MAX_DATAGRAM: usize = 2048;
 
@@ -30,16 +27,14 @@ const MAX_DATAGRAM: usize = 2048;
 #[serde(rename_all = "camelCase")]
 pub struct ListenerStatus {
     pub name: String,
-    /// `group:port`, e.g. `239.255.238.220:61148`.
+    /// What is listened for, e.g. `broadcast:61148`.
     pub endpoint: String,
     pub listening: bool,
     /// Last socket error, if any.
     pub error: Option<String>,
-    /// Interfaces the group has been joined on, e.g. `eth0 (#2, 192.168.1.5)`.
-    pub interfaces: Vec<String>,
     pub packets: u64,
     pub decode_errors: u64,
-    /// Heartbeats of EEDC services eedcDetect doesn't show (e.g. can2modbus).
+    /// Heartbeats of EEDC services eedcDetect doesn't show.
     pub ignored: u64,
 }
 
@@ -58,7 +53,7 @@ pub fn spawn_all(
             .iter()
             .map(|ep| ListenerStatus {
                 name: ep.name.to_owned(),
-                endpoint: SocketAddrV4::new(ep.group, ep.port).to_string(),
+                endpoint: format!("broadcast:{}", ep.port),
                 ..Default::default()
             })
             .collect();
@@ -98,89 +93,16 @@ fn run(ep: &HeartbeatEndpoint, idx: usize, registry: &SharedRegistry, status: &S
 pub(crate) fn open_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_reuse_address(true)?;
-    // BSD/macOS need SO_REUSEPORT to share a multicast port; on Linux
+    // BSD/macOS need SO_REUSEPORT to share a broadcast port; on Linux
     // SO_REUSEADDR is enough (and SO_REUSEPORT would load-balance unicast).
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
     sock.set_reuse_port(true)?;
+    // By default Linux also delivers groups joined by other programs.
+    #[cfg(target_os = "linux")]
+    sock.set_multicast_all_v4(false)?;
     let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     sock.bind(&addr.into())?;
-    let sock: UdpSocket = sock.into();
-    sock.set_read_timeout(Some(READ_TIMEOUT))?;
-    Ok(sock)
-}
-
-/// A non-loopback interface with an IPv4 address.
-struct Interface {
-    index: u32,
-    name: String,
-    ipv4: Ipv4Addr,
-}
-
-/// Non-loopback interfaces with an IPv4 address (the first one, if several).
-/// An interface carrying any loopback address is skipped whole (WSL puts
-/// e.g. 10.255.255.254 on `lo`).
-fn interfaces() -> Vec<Interface> {
-    let mut by_index: BTreeMap<u32, (String, Vec<IpAddr>)> = BTreeMap::new();
-    if let Ok(ifaces) = if_addrs::get_if_addrs() {
-        for iface in ifaces {
-            if let Some(index) = iface.index {
-                by_index
-                    .entry(index)
-                    .or_insert_with(|| (iface.name.clone(), Vec::new()))
-                    .1
-                    .push(iface.ip());
-            }
-        }
-    }
-    by_index
-        .into_iter()
-        .filter(|(_, (_, ips))| !ips.iter().any(IpAddr::is_loopback))
-        .filter_map(|(index, (name, ips))| {
-            let ipv4 = ips.iter().find_map(|ip| match ip {
-                IpAddr::V4(v4) => Some(*v4),
-                IpAddr::V6(_) => None,
-            })?;
-            Some(Interface { index, name, ipv4 })
-        })
-        .collect()
-}
-
-/// Join `group` on every interface not joined yet or whose address changed.
-/// `joined` maps interface index to `(address joined with, label)`.
-/// Returns the labels.
-fn join_new_interfaces(
-    sock: &UdpSocket,
-    group: &Ipv4Addr,
-    joined: &mut BTreeMap<u32, (Ipv4Addr, String)>,
-) -> Vec<String> {
-    for iface in interfaces() {
-        if joined.get(&iface.index).map(|(ip, _)| *ip) == Some(iface.ipv4) {
-            continue;
-        }
-        let label = format!("{} (#{}, {})", iface.name, iface.index, iface.ipv4);
-        match sock.join_multicast_v4(group, &iface.ipv4) {
-            // AddrInUse: already a member through the interface's earlier address.
-            Ok(()) => {
-                joined.insert(iface.index, (iface.ipv4, label));
-            }
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                joined.insert(iface.index, (iface.ipv4, label));
-            }
-            Err(e) => eprintln!(
-                "eedcDetect: join {group} on {} (#{}): {e}",
-                iface.name, iface.index
-            ),
-        }
-    }
-    // Fall back to the OS default interface if no specific one worked.
-    if joined.is_empty()
-        && sock
-            .join_multicast_v4(group, &Ipv4Addr::UNSPECIFIED)
-            .is_ok()
-    {
-        joined.insert(0, (Ipv4Addr::UNSPECIFIED, "default".into()));
-    }
-    joined.values().map(|(_, label)| label.clone()).collect()
+    Ok(sock.into())
 }
 
 /// Receive until a fatal socket error, which is returned.
@@ -191,37 +113,16 @@ fn receive_loop(
     registry: &SharedRegistry,
     status: &SharedStatus,
 ) -> io::Error {
-    let mut joined = BTreeMap::new();
-    let mut next_join = Instant::now();
+    set_status(status, idx, |s| {
+        s.listening = true;
+        s.error = None;
+    });
     let mut buf = [0u8; MAX_DATAGRAM];
 
     loop {
-        if Instant::now() >= next_join {
-            let names = join_new_interfaces(sock, &ep.group, &mut joined);
-            set_status(status, idx, |s| {
-                s.listening = true;
-                s.error = if names.is_empty() {
-                    Some(format!("could not join {} on any interface", ep.group))
-                } else {
-                    None
-                };
-                s.interfaces = names;
-            });
-            next_join = Instant::now() + REJOIN_INTERVAL;
-        }
-
         let (len, source) = match sock.recv_from(&mut buf) {
             Ok(r) => r,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return e,
         };
 
@@ -256,10 +157,11 @@ mod tests {
     use super::*;
     use crate::service::{ENDPOINTS, EedcLoggerHeartbeat};
     use prost::Message;
+    use std::time::Instant;
 
     /// End to end over loopback: a socket bound like the listener receives a
     /// datagram, decodes it and records it. (Unicast, because loopback has no
-    /// multicast on most systems.)
+    /// broadcast address on most systems.)
     #[test]
     fn receives_and_records_heartbeat() {
         let port = {
@@ -298,13 +200,12 @@ mod tests {
         assert!(lock(&status)[0].packets >= 1);
     }
 
-    /// Real multicast through the network stack: join the group on
-    /// actual interfaces and send to it with loopback enabled, out of every
-    /// interface like the services do. Needs a multicast-capable interface,
-    /// so it is opt-in: `cargo test -- --ignored`.
+    /// A heartbeat sent to a subnet's broadcast address, as eedcLogger
+    /// does. Needs a network interface with a broadcast address, so it is
+    /// opt-in: `cargo test -- --ignored`.
     #[test]
-    #[ignore = "needs a multicast-capable network interface"]
-    fn receives_real_multicast() {
+    #[ignore = "needs a broadcast-capable network interface"]
+    fn receives_real_broadcast() {
         let port = {
             let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
             probe.local_addr().unwrap().port()
@@ -316,31 +217,62 @@ mod tests {
         let registry: SharedRegistry = Default::default();
         let status: SharedStatus = Default::default();
         spawn_all(std::slice::from_ref(ep), registry.clone(), status.clone());
-        thread::sleep(Duration::from_millis(300));
 
         let tx = UdpSocket::bind("0.0.0.0:0").unwrap();
-        tx.set_multicast_loop_v4(true).unwrap();
+        tx.set_broadcast(true).unwrap();
         let hb = EedcLoggerHeartbeat {
             service_name: "eedcLogger".into(),
-            serial_number: 77,
+            serial_number: 78,
             ..Default::default()
         };
+        let broadcasts: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .filter(|i| !i.is_loopback())
+            .filter_map(|i| match i.addr {
+                if_addrs::IfAddr::V4(v4) => v4.broadcast,
+                if_addrs::IfAddr::V6(_) => None,
+            })
+            .collect();
         let deadline = Instant::now() + Duration::from_secs(5);
         while lock(&registry).list().is_empty() {
             assert!(
                 Instant::now() < deadline,
-                "no multicast heartbeat; status: {:?}",
+                "no broadcast heartbeat via {broadcasts:?}; status: {:?}",
                 lock(&status)
             );
-            for iface in interfaces() {
-                socket2::SockRef::from(&tx)
-                    .set_multicast_if_v4(&iface.ipv4)
-                    .unwrap();
-                let _ = tx.send_to(&hb.encode_to_vec(), (ep.group, port));
+            for b in &broadcasts {
+                let _ = tx.send_to(&hb.encode_to_vec(), (*b, port));
             }
             thread::sleep(Duration::from_millis(100));
         }
-        println!("status: {:?}", lock(&status));
-        println!("services: {:?}", lock(&registry).list());
+    }
+
+    /// Multicast is not received, even if another socket on this machine has
+    /// joined the group.
+    #[test]
+    #[ignore = "needs a multicast-capable network interface"]
+    fn ignores_multicast() {
+        let group = Ipv4Addr::new(239, 255, 238, 220);
+        let port = {
+            let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let sock = open_socket(port).unwrap();
+        let member = open_socket(port).unwrap();
+        member
+            .join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)
+            .unwrap();
+        for s in [&sock, &member] {
+            s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        }
+
+        let tx = UdpSocket::bind("0.0.0.0:0").unwrap();
+        tx.set_multicast_loop_v4(true).unwrap();
+        tx.send_to(b"x", (group, port)).unwrap();
+
+        let mut buf = [0u8; 8];
+        assert!(member.recv_from(&mut buf).is_ok(), "multicast not working");
+        assert!(sock.recv_from(&mut buf).is_err(), "multicast was received");
     }
 }

@@ -1,4 +1,4 @@
-//! EEDC services discovered through their multicast heartbeats.
+//! EEDC services discovered through their broadcast heartbeats.
 //!
 //! Each heartbeat shape is a protobuf message in `proto/*.proto` (Rust types
 //! generated into [`crate::proto`]) and one variant of [`Heartbeat`].
@@ -185,32 +185,28 @@ pub fn from_local_docker_bridge(source: IpAddr) -> bool {
 /// heartbeat of a service type eedcDetect doesn't show.
 pub type Decoded = Result<Option<Heartbeat>, prost::DecodeError>;
 
-/// A multicast group/port the listener joins, and how to decode its packets.
+/// A UDP port heartbeats are broadcast to, and how to decode its packets.
 #[derive(Debug, Clone, Copy)]
 pub struct HeartbeatEndpoint {
     /// Label shown in the UI and logs.
     pub name: &'static str,
-    /// IPv4 multicast group.
-    pub group: Ipv4Addr,
     pub port: u16,
     pub decode: fn(&[u8]) -> Decoded,
 }
 
-/// Every endpoint the listener joins. One socket/thread each.
+/// Every endpoint the listener listens on. One socket/thread each.
 pub const ENDPOINTS: &[HeartbeatEndpoint] = &[HeartbeatEndpoint {
     name: "eedc",
-    // 239.255.238.220 (238.220 = 0xEE.0xDC): what EEDC services send to.
-    group: Ipv4Addr::new(239, 255, 238, 220),
     port: 61148,
     decode: decode_eedc,
 }];
 
-/// Decoder for `239.255.238.220:61148`, which every EEDC service shares.
+/// Decoder for port 61148, which every EEDC service shares.
 ///
 /// The heartbeats have no type field, but all of them put `service_name` in
-/// field 1, so the type is told by that name. Heartbeats of other EEDC
-/// services (can2modbus, ModbusRTU2TCP, ...) decode too, as protobuf skips or
-/// reinterprets fields, so they are recognized by name and ignored.
+/// field 1, so the type is told by that name. Heartbeats of other services
+/// decode too, as protobuf skips or reinterprets fields, so they are
+/// recognized by name and ignored.
 fn decode_eedc(buf: &[u8]) -> Decoded {
     let hb = EedcLoggerHeartbeat::decode(buf)?;
     if hb
@@ -288,6 +284,10 @@ pub struct ServiceRegistry {
 impl ServiceRegistry {
     /// Record a heartbeat received from `source` at `now_ms`.
     /// The listener calls this for every decoded datagram.
+    ///
+    /// A heartbeat can arrive twice, e.g. if this machine is on the same subnet
+    /// by both cable and Wi-Fi. Copies have the same sequence number and count
+    /// once.
     pub fn record(&mut self, source: SocketAddr, heartbeat: Heartbeat, now_ms: u64) {
         let key = ServiceKey::new(source, &heartbeat);
         match self.services.get_mut(&key) {
@@ -295,6 +295,11 @@ impl ServiceRegistry {
                 if let (Some(prev), Some(cur)) =
                     (svc.heartbeat.sequence_number(), heartbeat.sequence_number())
                 {
+                    if cur == prev {
+                        svc.last_seen_ms = now_ms;
+                        svc.lost = false;
+                        return;
+                    }
                     // A smaller number means the service restarted; don't count it as missed.
                     let gap = cur.wrapping_sub(prev);
                     if cur > prev && gap > 1 {
@@ -392,6 +397,20 @@ mod tests {
     }
 
     #[test]
+    fn counts_duplicate_copies_once() {
+        let mut reg = ServiceRegistry::default();
+        for (seq, ms) in [(1, 1_000), (2, 2_000), (4, 4_000)] {
+            reg.record(addr("192.168.1.20:40000"), hb("EL-1", seq), ms);
+            reg.record(addr("192.168.1.20:40000"), hb("EL-1", seq), ms + 5);
+        }
+        let list = reg.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].heartbeat_count, 3);
+        assert_eq!(list[0].missed_count, 1); // number 3
+        assert_eq!(list[0].last_seen_ms, 4_005);
+    }
+
+    #[test]
     fn tracks_updates_and_missed_heartbeats() {
         let mut reg = ServiceRegistry::default();
         reg.record(addr("192.168.1.20:40000"), hb("EL-1", 10), 1_000);
@@ -418,7 +437,11 @@ mod tests {
         reg.mark_lost(6_000, DEFAULT_TIMEOUT_MS);
         let list = reg.list();
         assert_eq!(list.len(), 3, "lost services stay listed");
-        let lost: Vec<_> = list.iter().filter(|s| s.lost).map(|s| s.id.as_str()).collect();
+        let lost: Vec<_> = list
+            .iter()
+            .filter(|s| s.lost)
+            .map(|s| s.id.as_str())
+            .collect();
         assert_eq!(lost, ["eedclogger/192.168.1.20/eedcLogger/EL-1"]);
 
         // A new heartbeat brings it back.
@@ -443,13 +466,18 @@ mod tests {
                 .is_some()
         );
 
-        // can2modbus / ModbusRTU2TCP heartbeats on the same group: field 1 is
-        // their name, the other fields are strings and varints like ours.
-        let other = EedcLoggerHeartbeat {
-            service_name: "CAN2Modbus".into(),
-            ..logger("", 1)
-        };
-        assert_eq!((ENDPOINTS[0].decode)(&other.encode_to_vec()).unwrap(), None);
+        // Other services on the same port are not detected.
+        for name in ["CAN2Modbus", "ModbusRTU2TCP", ""] {
+            let other = EedcLoggerHeartbeat {
+                service_name: name.into(),
+                ..logger("", 1)
+            };
+            assert_eq!(
+                (ENDPOINTS[0].decode)(&other.encode_to_vec()).unwrap(),
+                None,
+                "{name}"
+            );
+        }
 
         assert!((ENDPOINTS[0].decode)(&[0xff, 0xff]).is_err());
     }
@@ -564,4 +592,3 @@ mod tests {
         assert_eq!(json["heartbeat"]["ipAddress"], "192.168.1.20");
     }
 }
-
