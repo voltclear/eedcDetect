@@ -1,10 +1,10 @@
 // eedcLogger heartbeat.
 //
-// eedcLogger sends one Heartbeat per second as a UDP datagram to the IPv4
-// multicast group 239.255.238.220:61148 (TTL 1), the group every EEDC
-// service uses, so eedcDetect finds it. It is sent only out of the network
-// ports configured for DHCP (on the device: br-eth1, the eth1 port), one copy
-// per port, from that port's own address.
+// eedcLogger sends one Heartbeat per second as a UDP datagram to the subnet's
+// IPv4 broadcast address, port 61148 (e.g. 10.1.1.255:61148), so eedcDetect
+// finds it. It is sent only out of the network ports configured for DHCP (on
+// the device: br-eth1, the eth1 port), one copy per port, from that port's own
+// address.
 //
 // Fields 1-3 are the ones every EEDC heartbeat starts with. eedcDetect tells
 // the service types apart by service_name ("eedcLogger"). Fields 4 and up are
